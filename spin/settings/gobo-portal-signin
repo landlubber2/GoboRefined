@@ -1,0 +1,43 @@
+#!/bin/sh
+# gobo-portal-signin — GoboRefined 0.12.0: open a network's sign-in page ("captive portal": hotels,
+# cafés, trains) in a separate, clean Firefox window: a new temporary profile (no add-ons, no saved
+# passwords, no history kept), using the network's own DNS (gobo-net keeps Private DNS out until the
+# sign-in passed). The window closes by itself a few seconds after the network lets this computer out.
+STATE=/Data/Variable/run/gobo-net/state
+url=$(sed -n 's/^signin_url=//p' "$STATE" 2>/dev/null | head -n 1)
+case "$url" in
+   http://*|https://*) ;;
+   *) url=http://detectportal.firefox.com/canonical.html ;;   # any plain-HTTP page: the network redirects it
+esac
+command -v firefox > /dev/null 2>&1 || { zenity --error --text="Firefox is needed for the sign-in page." 2>/dev/null; exit 1; }
+base=${XDG_RUNTIME_DIR:-$HOME/.cache}
+mkdir -p "$base" || exit 1
+dir=$(mktemp -d "$base/gobo-signin.XXXXXX") || exit 1
+cat > "$dir/user.js" <<'PREFS'
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("network.trr.mode", 5);
+user_pref("network.proxy.type", 0);
+user_pref("signon.rememberSignons", false);
+user_pref("browser.privatebrowsing.autostart", true);
+user_pref("extensions.autoDisableScopes", 15);
+PREFS
+firefox --no-remote --new-instance --profile "$dir" "$url" > /dev/null 2>&1 &
+pid=$!
+# close the window once the network is open (gobo-net's check says online), at most after an hour
+n=0 waiting=no
+while kill -0 "$pid" 2> /dev/null && [ $n -lt 1200 ]
+do
+   if grep -qx 'portal=online' "$STATE" 2> /dev/null
+   then
+      # only after it was waiting for the sign-in (opened by hand when online: left open)
+      [ $waiting = yes ] && { sleep 4; kill "$pid" 2> /dev/null; break; }
+   else waiting=yes
+   fi
+   sleep 3; n=$((n + 1))
+done
+wait "$pid" 2> /dev/null
+rm -rf "$dir"

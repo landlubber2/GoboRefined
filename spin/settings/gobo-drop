@@ -1,0 +1,19 @@
+#!/bin/sh
+# gobo-drop — GoboRefined Wi-Fi File Drop (QR code + local LAN web file drop).
+# One window per user: if already open on this desktop, raise it instead.
+export NO_AT_BRIDGE=1
+if [ -n "${DISPLAY:-}" ] && command -v awesome-client > /dev/null 2>&1
+then
+   found=$(timeout 3 awesome-client '
+      for _, c in ipairs(client.get()) do
+         if c.class == "Gobo-drop" or c.instance == "gobo-drop" then
+            c:jump_to(false)
+            return "found-drop-window"
+         end
+      end
+      return "none"' 2>/dev/null)
+   case "$found" in
+      *found-drop-window*) exit 0 ;;
+   esac
+fi
+exec lua /Programs/GoboSpin/Current/share/gobo-settings/gobo-drop.lua "$@"

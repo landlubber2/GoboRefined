@@ -1,0 +1,25 @@
+#!/bin/sh
+# gobo-trash-drop (GoboRefined 0.13.3): the desktop's Trash icon (~/Desktop/Trash.desktop, Exec=gobo-trash-drop %F,
+# written by look/gobo11/apply.sh).
+#   gobo-trash-drop               open the Trash window (gobo-trash), as a double click on the icon always did
+#   gobo-trash-drop FILE...       files and folders dropped on the icon: moved to the Trash the way the file manager's
+#                                 "Move to Trash" does it (GIO, `gio trash`: ~/.local/share/Trash, or the drive's own
+#                                 .Trash-<uid> on a USB drive), so the Trash window lists them and can restore them
+# Before 0.13.3 the icon's Exec had no %F: PCManFM passed nothing and a drop did nothing.
+[ $# -eq 0 ] && exec gobo-trash
+failed=""
+for f in "$@"; do
+   case "$f" in
+      "$HOME/Desktop/Trash.desktop") continue ;;   # the Trash icon itself (dragged along in a selection) stays
+      /*) gio trash -- "$f" 2>/dev/null || failed="$failed
+$f" ;;
+      *) failed="$failed
+$f" ;;   # %F gives absolute paths; anything else is not touched
+   esac
+done
+if [ -n "$failed" ]; then
+   msg="These could not be moved to the Trash:$failed"
+   notify-send -i user-trash "Trash" "$msg" 2>/dev/null || echo "$msg" >&2
+   exit 1
+fi
+exit 0

@@ -70,6 +70,69 @@ local function ports_sig(card)
    return table.concat(t, ",")
 end
 
+-- 0.11.7 microphone (ThinkPad P15s Gen 2, SOF "sof-hda-dsp", UCM 1.2.2, PulseAudio 13):
+--   * the driver starts with "Dmic0 Capture Switch" off and nothing restores it (no alsactl
+--     state); PulseAudio would switch it on only when it selects the DMIC port, which it never
+--     does because it marks that jackless port "not available". Every DMIC capture switch that is
+--     off is switched on (session start, a new card, after sleep through --once).
+--   * with every input port "not available", PulseAudio's fallback default input becomes the
+--     monitor of an output: apps then record what is played, not the voice. When the default input
+--     is a monitor (or missing) and a real input exists, the real one becomes the default
+--     (built-in digital microphone first). Only at start, a new card and an input that appears or
+--     goes away: a monitor the user picks later as the default is left alone.
+local function unmute_dmics()
+   if mode == "fixture" then return end
+   local f = io.open("/proc/asound/cards", "r")
+   if not f then return end
+   local cards = {}
+   for line in f:lines() do
+      local idx = line:match("^%s*(%d+) %[")
+      if idx then table.insert(cards, idx) end
+   end
+   f:close()
+   for _, idx in ipairs(cards) do
+      for name in P.read_cmd("amixer -c " .. idx .. " controls"):gmatch("name='(Dmic%d* Capture Switch)'") do
+         local ctl = "name=" .. P.q(name)
+         local values = P.read_cmd("amixer -c " .. idx .. " cget " .. P.q(ctl)):match(": values=([%a,]+)")
+         if values and values:match("off") then
+            local on = values:gsub("off", "on")
+            if mode == "dry" then
+               log(("would switch on card %s '%s' (%s -> %s)"):format(idx, name, values, on))
+            else
+               local ok = os.execute("amixer -q -c " .. idx .. " cset " .. P.q(ctl) .. " " .. on .. " > /dev/null 2>&1")
+               log(("card %s '%s': %s -> %s%s"):format(idx, name, values, on,
+                  (ok == true or ok == 0) and "" or " (failed)"))
+            end
+         end
+      end
+   end
+end
+
+local function fix_source()
+   if mode == "fixture" then return end
+   local default = P.default_source(pactl("info"))
+   local sources = P.parse_devices(pactl("list sources"), "source")
+   for _, s in ipairs(sources) do
+      if s.name == default and not s.monitor then return end   -- a real input is the default
+   end
+   local best, best_rank
+   for _, s in ipairs(sources) do
+      if not s.monitor and s.name ~= "" then
+         local text = (s.description .. " " .. (s.port or "")):lower()
+         local rank = 4
+         if s.name:match("^alsa_input%.") then
+            if text:match("digital mic") or text:match("dmic") or text:match("internal mic") then rank = 1
+            elseif not text:match("hdmi") then rank = 2 else rank = 3 end
+         end
+         if not best or rank < best_rank then best, best_rank = s, rank end
+      end
+   end
+   if best then
+      log(("default input was %s: now %s (%s)"):format(tostring(default), best.name, best.description))
+      run("set-default-source " .. P.q(best.name))
+   end
+end
+
 -- the rule, for every card (or only the card named `only`)
 local function apply(cards_text, only)
    local cards = P.parse_cards(cards_text or pactl("list cards"))
@@ -105,6 +168,10 @@ local function apply(cards_text, only)
             end
          end
       end
+   end
+   if mode ~= "fixture" then
+      unmute_dmics()
+      fix_source()
    end
 end
 
@@ -170,6 +237,8 @@ while misses < 12 do
                apply()
             elseif line:match("^Event 'change' on card #") then
                card_changed()
+            elseif line:match("^Event 'new' on source #") or line:match("^Event 'remove' on source #") then
+               fix_source()
             else
                local s = line:match("^Event 'new' on sink #(%d+)")
                if s then sink_added(tonumber(s)) end

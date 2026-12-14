@@ -74,8 +74,26 @@ LAST_STEP=libva-utils
 # (EXTRA2 in spin/build-iso.sh); the build tools stay out of it.
 # 0.10.7: + rust (Rust, bindgen, cbindgen for Mesa's NVK; build root only), directly before mesa so the
 # cached SPIR-V/glslang steps stay; + cryptsetup 2.8.8 (BitLocker clear-key volumes; into the image).
-STEPS2="llvm cmake python ninja meson pymods spirv-tools spirv-translator glslang vulkan libdrm libglvnd rust mesa mesa-demos cryptsetup"
-LAST_STEP2=cryptsetup
+# 0.10.9 (P5a base refresh): security & network core (zlib..git) after cryptsetup so Mesa stays cached.
+# 0.10.10 (P5b base refresh): BlueZ, Dnsmasq 2.93, DBus, GLib/GTK 3, image/XML/SQLite/Archive libs after git.
+# 0.10.12 (P5c base refresh): Xorg-Server 21.1 + ABI drivers + Python 3.13 runtime after bluez.
+# 0.11.4: Wayland client libs (AppImage compat, X11 desktop), GSettings schemas, minimal GVfs (FTP/SFTP), Stage-2 LibFM (Wi-Fi File Drop sidebar).
+# 0.11.6: Stage-2 PCManFM (merged HeaderBar menubar + GoboRefined flat _ [] x buttons).
+# 0.11.8: the sound stack: ALSA 1.2.16 (library, UCM profiles, utilities) + PulseAudio 17.0 (docs/audio-stack-plan.md).
+# 0.12.0: Unbound 1.26.2 (Private DNS) + hostapd 2.12 for the lab only (eduroam test; never in the image) (docs/network-plan.md).
+# 0.13.1 stage 1: seatd 0.9.3 + Cage 0.3.1 with its private wlroots/libinput/libxkbcommon (docs/android-plan.md;
+# not in the image yet: the Android test kit takes them from the stage-2 upper folder).
+# 0.13.1 stage 2: LXC 7.0.0 + Waydroid 1.6.3 with its private gbinder/dbus-python/PyGObject; Cage's wlroots gains
+# the X11 backend (two-monitor window mode). Also not in the image yet (Android test kit 2).
+# 0.13.3: Liberation fonts, Intel's VA-API driver iHD (+ GmmLib), Polkit with Duktape and Elogind (session tracking
+# only) and the polkit-gnome password window; all into the image (EXTRA2 in spin/build-iso.sh).
+STEPS2="llvm cmake python ninja meson pymods spirv-tools spirv-translator glslang vulkan libdrm libglvnd rust mesa mesa-demos cryptsetup
+        zlib expat libwebp freetype openssl11 openssl sudo curl openssh wpa-supplicant nettle libtasn1 gnutls wget git
+        dnsmasq2 libpng libjpeg-turbo tiff libxml2 sqlite libarchive p11-kit pcre2 dbus glib atk harfbuzz gdk-pixbuf gtk3 bluez
+        xorgproto libxcvt pixman xorg-server xf86-input-evdev xf86-input-synaptics xf86-video-fbdev xf86-video-vesa python313
+        wayland gsettings-desktop-schemas gvfs libfm2 pcmanfm2 alsa-lib alsa-ucm-conf alsa-utils pulseaudio unbound hostapd-lab
+        seatd cage lxc waydroid liberation-fonts gmmlib intel-media-driver duktape elogind polkit polkit-gnome"
+LAST_STEP2=polkit-gnome
 STAGE2_SETUP=1   # change when the way the stage-2 root is made changes (remakes it)
 
 say() { echo "== $*"; }
@@ -331,11 +349,14 @@ bind_root() {
    fi
 }
 
-# stage1_fingerprint: what the stage-2 root is made from (every stage-1 step stamp, the switch)
+# stage1_fingerprint: what the stage-2 root is made from (stage-1 stamps except linux/rtl8852au,
+# which stage 2 never reads — stage 2 compiles against stock Linux-Headers 5.4.15 — plus the switch).
 stage1_fingerprint() {
    local s
    for s in $STEPS
-   do echo "$s $(cat "$STATE/step-$s.done" 2>/dev/null)"
+   do
+      case "$s" in linux|rtl8852au) continue ;; esac
+      echo "$s $(cat "$STATE/step-$s.done" 2>/dev/null)"
    done
    cat "$REPO/spin/glibc-switch.sh"
    echo "stage-2 root setup $STAGE2_SETUP"
@@ -416,6 +437,20 @@ step_inputs() {
       glibc)      cat "$REPO"/spin/patches/glibc-2.38-branch-*.patch ;;
       lxdm)       find "$REPO/spin/lxdm" -type f | LC_ALL=C sort | xargs cat ;;
       gobofiles)  find "$REPO/spin/gobofiles" -type f | LC_ALL=C sort | xargs cat ;;
+      python313)  manifest_lines python ;;
+      elogind)    manifest_lines pymods ;;   # MarkupSafe for Jinja2 (build only)
+      hostapd-lab) manifest_lines hostapd ;;
+      seatd)      cat "$REPO/spin/patches/seatd-0.9.3-gobo-dev-link.patch" ;;
+      cage)       cat "$REPO/spin/android/gobo-cage-hello.c" "$REPO/spin/patches/cage-0.3.1-gobo-one-output.patch" ;;
+      lxc)        cat "$REPO/spin/patches/lxc-7.0.0-gobo-paths.patch" ;;
+      waydroid)   cat "$REPO/spin/patches/waydroid-1.6.3-gobo-firewall.patch" "$REPO/spin/patches/waydroid-1.6.3-gobo-lxc.patch" ;;
+      libfm2)     manifest_lines libfm
+                  cat "$REPO/spin/patches/libfm-1.2.5-gobo.patch"
+                  cat "$REPO/spin/patches/libfm-1.2.5-gobo-drop.patch" ;;
+      pcmanfm2)   manifest_lines pcmanfm
+                  cat "$REPO/spin/patches/pcmanfm-1.2.5-gobo.patch"
+                  cat "$REPO/spin/patches/pcmanfm-1.2.5-gobo-headerbar.patch"
+                  cat "$REPO/spin/patches/pcmanfm-1.2.5-gobo-desktop-drag.patch" ;;
    esac
    case " $STEPS2 " in *" $s "*) cat "$REPO/spin/stage2-lib.sh" ;; esac   # stage-2 helpers
 }
@@ -459,7 +494,10 @@ build_programs() {
       t0=$(date +%s)
       echo "build   $s ..."
       run_step "$BR" "$s"
-      STAGE1_BUILT=yes
+      case "$s" in
+         linux|rtl8852au) ;;
+         *) STAGE1_BUILT=yes ;;
+      esac
       echo "$h" > "$STATE/step-$s.done"
       echo "done    $s ($(( $(date +%s) - t0 )) s)"
    done

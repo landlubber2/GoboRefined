@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+NODE="${NODE:-node}"
+command -v "$NODE" >/dev/null 2>&1 || NODE="/c/Program Files/nodejs/node.exe"
+exec "$NODE" "$here/make-release-index.js" "$@"

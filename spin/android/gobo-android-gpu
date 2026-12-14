@@ -1,0 +1,91 @@
+#!/bin/sh
+# gobo-android-gpu: which graphics card Cage (and later Android) should use (docs/android-plan.md §10.5).
+#
+#   gobo-android-gpu          prints key=value lines:
+#      card=/dev/dri/cardN      the card node for Cage (WLR_DRM_DEVICES)
+#      render=/dev/dri/renderDN the render node of the same GPU (empty if it has none)
+#      driver=NAME              its kernel driver
+#      pci=ADDRESS              its PCI address (empty for a non-PCI device)
+#      mode=hw|hw-nouveau|sw    hw: i915, xe, amdgpu, radeon; hw-nouveau: nouveau; sw: anything else
+#      reason=boot_vga|connected|first-card|none   how the card was chosen
+#   Exit status 0 when a card was found, 1 when there is none (then card= is empty and mode=sw).
+#
+# Rule: the card whose device has boot_vga = 1 (the GPU the firmware used for the screen); without
+# one, the first card with a connected output; without that, the first card. Card numbers are not
+# trusted (hybrid laptops: the Intel card that drives the screen is card1), and /dev/dri/by-path is not
+# read at all (its ...-platform-simple-framebuffer.0-card link can be stale and point at another card).
+# Reads only /sys/class/drm and /dev/dri. GOBO_ANDROID_SYSROOT=<folder> reads <folder>/sys and
+# <folder>/dev instead (test fixtures); the printed node paths never contain that prefix.
+set -u
+R=${GOBO_ANDROID_SYSROOT:-}
+case "$R" in ''|/*) ;; *) echo "gobo-android-gpu: GOBO_ANDROID_SYSROOT must be an absolute path" >&2; exit 2 ;; esac
+[ $# -eq 0 ] || { echo "usage: gobo-android-gpu (no arguments)" >&2; exit 2; }
+D=$R/sys/class/drm
+
+cards() {   # card0 card1 ... (no connector entries), in numeric order
+   for c in "$D"/card*
+   do
+      c=${c##*/}
+      case "$c" in card|card*[!0-9]*) continue ;; esac
+      [ -e "$D/$c" ] && echo "${c#card}"
+   done | sort -n | sed 's/^/card/'
+}
+
+connected() {   # card has a connector whose status is "connected"
+   for s in "$D/$1"-*/status
+   do
+      [ -r "$s" ] && [ "$(cat "$s" 2> /dev/null)" = connected ] && return 0
+   done
+   return 1
+}
+
+pick=
+reason=none
+for c in $(cards)
+do
+   if [ "$(cat "$D/$c/device/boot_vga" 2> /dev/null)" = 1 ]
+   then pick=$c; reason=boot_vga; break
+   fi
+done
+if [ -z "$pick" ]
+then
+   for c in $(cards)
+   do connected "$c" && { pick=$c; reason=connected; break; }
+   done
+fi
+if [ -z "$pick" ]
+then
+   pick=$(cards | head -n 1)
+   [ -n "$pick" ] && reason=first-card
+fi
+
+if [ -z "$pick" ]
+then
+   printf 'card=\nrender=\ndriver=\npci=\nmode=sw\nreason=none\n'
+   exit 1
+fi
+
+driver=
+[ -L "$D/$pick/device/driver" ] && driver=$(basename "$(readlink "$D/$pick/device/driver")")
+pci=
+dev=$(readlink -f "$D/$pick/device" 2> /dev/null || true)
+case "$(readlink "$dev/subsystem" 2> /dev/null)" in
+   */bus/pci) pci=${dev##*/} ;;
+esac
+render=
+for r in "$D/$pick/device/drm"/renderD*
+do
+   [ -e "$r" ] || continue
+   r=${r##*/}
+   case "$r" in renderD*[!0-9]*) continue ;; esac
+   [ -e "$R/dev/dri/$r" ] && { render=/dev/dri/$r; break; }
+done
+case "$driver" in
+   i915|xe|amdgpu|radeon) mode=hw ;;
+   nouveau) mode=hw-nouveau ;;
+   *) mode=sw ;;
+esac
+card=
+[ -e "$R/dev/dri/$pick" ] && card=/dev/dri/$pick
+printf 'card=%s\nrender=%s\ndriver=%s\npci=%s\nmode=%s\nreason=%s\n' "$card" "$render" "$driver" "$pci" "$mode" "$reason"
+[ -n "$card" ]

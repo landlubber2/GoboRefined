@@ -1,0 +1,5 @@
+# Desktop PC (owner, 2026-11-30): NVIDIA GTX 1060 only (nouveau), card0 / renderD128.
+gpu 0000:01:00.0 nouveau card0 renderD128 1 DVI-D-1:connected,HDMI-A-1:disconnected,DP-1:disconnected
+bypath pci-0000:01:00.0-card card0
+bypath pci-0000:01:00.0-render renderD128
+expect card=/dev/dri/card0 render=/dev/dri/renderD128 driver=nouveau pci=0000:01:00.0 mode=hw-nouveau reason=boot_vga

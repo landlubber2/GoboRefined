@@ -1,0 +1,47 @@
+#!/bin/sh
+# GoboRefined Android test kit 3: Android (Waydroid) on screen 8, F-Droid, apps (see README.txt).
+#   sudo ./kit start [gpu|sw] [--output NAME | --window x,y,w,h | --window NAME] [--images DIR]
+#                    [--gralloc gbm|minigbm_gbm_mesa] [--no-modifiers] [--no-camera | --camera]
+#                               start Android and switch to screen 8 (Ctrl+Alt+F7 = back to the desktop)
+#   sudo ./kit stop             end it and switch back to the desktop
+#   sudo ./kit status           what runs (also: which camera Android got, whether F-Droid is in)
+#   sudo ./kit fdroid install   F-Droid into the running Android (the first start does it by itself)
+#   sudo ./kit apps list        the Android apps you installed
+#   sudo ./kit apps install FILE.apk | PACKAGE      an .apk file, or show PACKAGE in F-Droid (tap Install)
+#   sudo ./kit apps uninstall PACKAGE               remove an app you installed
+#   sudo ./kit gpu              which graphics card the detection chose
+#   sudo ./kit outputs          the monitor connectors of that card (names for --output)
+#   sudo ./kit report           one file with all logs in your Documents folder (android-kit-report-<date>.txt)
+#   sudo ./kit log              the last lines of the logs (Cage, Android's container, Waydroid, LXC)
+#   sudo ./kit images check|download|import DIR    the Android image (kept in images/)
+#   sudo ./kit cage-test start|stop|status          stage 1's Cage test (no Android)
+#   sudo ./kit shell [COMMAND...]                   a shell (or one command) inside Android (diagnosis)
+# Nothing is written to /Programs, /System or the boot scripts; everything it starts ends with "stop"
+# or a reboot. Remove: sudo ./kit stop; sudo rm -rf /Data/Lab/android-kit
+set -u
+K=$(dirname "$(readlink -f "$0")")
+[ "$(id -u)" = 0 ] || { echo "Please run: sudo $0 ${*:-start}" >&2; exit 1; }
+case "$K" in /Data/Lab/android-kit|/Programs/GoboSpin/*/share/gobo-android) ;;   # 0.13.1: also the system copy
+   *) echo "The kit must be unpacked as /Data/Lab/android-kit (it is $K)" >&2; exit 1 ;; esac
+case "${1:-}" in
+   start)  shift; exec "$K/bin/gobo-android" start "$@" ;;
+   stop)   exec "$K/bin/gobo-android" stop ;;
+   status) exec "$K/bin/gobo-android" status ;;
+   gpu)    exec "$K/bin/gobo-cage-helper" gpu ;;
+   outputs) exec "$K/bin/gobo-cage-helper" outputs ;;
+   report) exec "$K/bin/gobo-android-report" ;;
+   images) shift; exec "$K/bin/gobo-android-images" "$@" ;;
+   cage-test) shift; exec "$K/bin/gobo-cage-test" "$@" ;;
+   shell)  shift; exec "$K/bin/gobo-android" shell "$@" ;;
+   fdroid) shift; exec "$K/bin/gobo-android" fdroid "$@" ;;
+   apps)   shift; exec "$K/bin/gobo-android" apps "$@" ;;
+   log)    # Cage's log is in the user's own folder: read as that user (never as root)
+           echo "-- /run/gobo-cage-test/user/cage.log:"
+           case "${SUDO_USER:-}" in ''|root) echo "(run through sudo from your account to see it)" ;;
+              *) runuser -u "$SUDO_USER" -- tail -n 25 /run/gobo-cage-test/user/cage.log 2> /dev/null ;;
+           esac
+           for f in /run/gobo-android/container.log "$K/var/waydroid/waydroid.log" /run/gobo-android/lxc.log
+           do echo "-- $f:"; [ -L "$f" ] || tail -n 25 "$f" 2> /dev/null; done
+           echo "-- seatd:"; tail -n 5 /run/gobo-cage-test/seatd.log 2> /dev/null; exit 0 ;;
+   *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

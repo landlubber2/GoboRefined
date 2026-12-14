@@ -1,0 +1,31 @@
+--- pcmanfm-a/src/desktop.c	2026-11-29 10:38:01.097895500 +0100
++++ pcmanfm-b/src/desktop.c	2026-11-29 10:38:09.953420000 +0100
+@@ -4648,6 +4648,20 @@
+     queue_layout_items(desktop);
+ }
+ 
++/* GoboRefined 0.11.7: a drag ends with the button released inside GTK's DnD grab, so
++   on_button_release() never sees it and "dragging" stayed TRUE: the dragged icons were not
++   drawn until the next click on the desktop. Clear the state when the drag ends. */
++static void on_drag_end (GtkWidget *widget, GdkDragContext *drag_context)
++{
++    FmDesktop *desktop = FM_DESKTOP(widget);
++
++    if (desktop->dragging)
++    {
++        desktop->dragging = FALSE;
++        queue_layout_items(desktop);
++    }
++}
++
+ static void on_dnd_src_data_get(FmDndSrc* ds, FmDesktop* desktop)
+ {
+     FmFileInfoList* files = _dup_selected_files(FM_FOLDER_VIEW(desktop));
+@@ -5088,6 +5102,7 @@
+     widget_class->drag_leave = on_drag_leave;
+ #if FM_CHECK_VERSION(1, 2, 1)
+     widget_class->drag_begin = on_drag_begin;
++    widget_class->drag_end = on_drag_end;
+ #endif
+     /* widget_class->drag_data_get = on_drag_data_get; */
+ 

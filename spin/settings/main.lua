@@ -24,27 +24,31 @@ local C = require("common")
 
 local PAGES = {
    "network", "bluetooth", "hotspot", "remote",
-   "appearance", "hotkeys", "trash",
+   "appearance", "hotkeys", "startmenu", "trash",
    "displays", "sound", "devices",
-   "updates", "apps",
+   "updates", "rolling", "installed", "apps", "android",
    "accounts", "about", "manual", "config",
 }
 local CATEGORIES = {
    { title = "Connectivity", icon = "network-wireless", pages = { "network", "bluetooth", "hotspot", "remote" } },
-   { title = "Customization", icon = "preferences-desktop-theme", pages = { "appearance", "hotkeys", "trash" } },   -- 0.9.6: + hotkeys
+   { title = "Customization", icon = "preferences-desktop-theme", pages = { "appearance", "hotkeys", "startmenu" } },   -- 0.9.6: + hotkeys; 0.13.3: Trash -> Start menu
    { title = "Devices", icon = "computer", pages = { "displays", "sound", "devices" } },
-   { title = "Software", icon = "system-software-install", pages = { "updates", "apps" } },
+   { title = "Software", icon = "system-software-install", pages = { "updates", "installed", "android" } },   -- 0.13.1: + Android; 0.13.3: 3 tiles
    { title = "Accounts and system", icon = "system-users", pages = { "accounts", "about", "manual", "config" } },
 }
-local TILE_TITLE = { remote = "Remote access (SSH)", config = "Config (advanced)" }
+-- 0.13.3 (owner): pages without a tile of their own, still opened by id (gobo-settings rolling, the Install... menu
+-- of Installed apps); they belong to this category (breadcrumb, back, sidebar)
+local NO_TILE = { rolling = "Software", apps = "Software", trash = "Customization" }   -- trash: its settings are in the Trash window too
+local TILE_TITLE = { remote = "Remote access (SSH)", config = "Config (advanced)", apps = "Install from file" }
 local CATEGORY_OF = {}
 for _, cat in ipairs(CATEGORIES) do for _, id in ipairs(cat.pages) do CATEGORY_OF[id] = cat.title end end
+for id, title in pairs(NO_TILE) do CATEGORY_OF[id] = title end
 
 local KIND_PAGES = {
    simple   = { appearance = true, accounts = true, sound = true, about = true, manual = true },   -- 0.9.5: + manual
    standard = { appearance = true, accounts = true, sound = true, about = true,
                 network = true, bluetooth = true, displays = true, trash = true,
-                devices = true, apps = true, manual = true, config = true, hotkeys = true },   -- 0.9.5: + manual, config; 0.9.6: + hotkeys
+                devices = true, startmenu = true, rolling = true, installed = true, apps = true, manual = true, config = true, hotkeys = true },   -- 0.9.5: + manual, config; 0.9.6: + hotkeys; 0.11.2: + rolling; 0.11.6: + installed
 }
 do
    local allowed = KIND_PAGES[C.kind()]
@@ -78,6 +82,14 @@ css:load_from_data([[
 .gobo-sidebar { background-color: alpha(@theme_fg_color, 0.04); }
 .gobo-sidebar-row { padding: 10px 14px; border-radius: 6px; }
 .gobo-layout-switch { padding: 4px 8px; }
+.gobo-inst-hdr { padding: 4px 10px; }
+.gobo-inst-row { padding: 8px 10px; border-radius: 8px; background-color: alpha(@theme_fg_color, 0.04); }
+.gobo-origin-pill { padding: 3px 8px; border-radius: 10px; font-size: 9pt; background-color: alpha(@theme_fg_color, 0.09); }
+.gobo-pill-rolling { background-color: alpha(#3584e4, 0.22); }
+.gobo-pill-user { background-color: alpha(#2ec27e, 0.20); }
+.gobo-pill-system { background-color: alpha(#e5a50a, 0.20); }
+.gobo-trash-btn { padding: 4px 8px; border-radius: 6px; }
+.gobo-trash-btn:hover { background-color: alpha(#e01b24, 0.22); color: #ff6b6b; }
 ]])
 Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
@@ -103,6 +115,9 @@ for _, cat in ipairs(CATEGORIES) do
       table.insert(visible_cats, { title = cat.title, icon = cat.icon or pages[kept[1]].icon, pages = kept })
       for _, id in ipairs(kept) do cat_index_of[id] = #visible_cats end
    end
+end
+for id, title in pairs(NO_TILE) do
+   for i, cat in ipairs(visible_cats) do if cat.title == title then cat_index_of[id] = i end end
 end
 
 -- Two looks (0.9.4), one widget tree:
@@ -150,6 +165,7 @@ local function make_tile(id)
    b:pack_start(Gtk.Label { label = TILE_TITLE[id] or page.title, wrap = true,
       justify = Gtk.Justification.CENTER, max_width_chars = 16 }, false, false, 0)
    tile:add(b)
+   if page.tip then tile.tooltip_text = page.tip end   -- 0.13.3: a launcher tile's explanation
    tile.on_clicked = function() nav.select_page(id) end
    return tile
 end
@@ -259,6 +275,8 @@ end
 function nav.select_page(id)
    local page = pages[id]
    if not page then return false end
+   -- 0.13.3: a launcher tile (page.launch: a program, e.g. the start menu editor) opens that program, no page
+   if page.launch then C.spawn(page.launch) return true end
    if not built[id] then
       local ok, w = pcall(page.build, C)
       if not ok then w = C.text("This page could not be built:\n" .. tostring(w)) end
@@ -273,6 +291,7 @@ function nav.select_page(id)
    refresh_chrome()
    return true
 end
+C.open_page = nav.select_page   -- 0.13.3: a page opens another (Installed apps > Install... > Rolling apps)
 
 sidebar.on_row_selected = function(_, row)
    if selecting or not row then return end

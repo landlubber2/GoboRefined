@@ -1,0 +1,31 @@
+--- a/seatd/seat.c
++++ b/seatd/seat.c
+@@ -3,6 +3,7 @@
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <stdbool.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
+@@ -343,6 +344,20 @@
+ 		return NULL;
+ 	}
+ 
++	/* GoboRefined: /dev is a link (GoboLinux: /dev -> /System/Kernel/Devices), so realpath() leaves
++	 * /dev; give the canonical path its /dev name again before the device type checks below. */
++	char dev_real[PATH_MAX];
++	if (realpath("/dev", dev_real) != NULL && strcmp(dev_real, "/dev") != 0) {
++		size_t n = strlen(dev_real);
++		if (strncmp(sanitized_path, dev_real, n) == 0 && sanitized_path[n] == '/') {
++			char tmp[PATH_MAX];
++			int r = snprintf(tmp, sizeof tmp, "/dev%s", sanitized_path + n);
++			if (r > 0 && (size_t)r < sizeof tmp) {
++				memcpy(sanitized_path, tmp, (size_t)r + 1);
++			}
++		}
++	}
++
+ 	enum seat_device_type type;
+ 	if (path_is_evdev(sanitized_path)) {
+ 		type = SEAT_DEVICE_TYPE_EVDEV;

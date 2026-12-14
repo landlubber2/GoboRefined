@@ -1,0 +1,670 @@
+#!/System/Index/bin/python3 -I
+# gobo-android-share (GoboRefined 0.13.2, root; run by the tree's gobo-android, never by the user directly): the
+# user's shared folder ~/Android, shown inside Android as the folder "Linux" of its internal storage
+# (/storage/emulated/0/Linux, Android's file manager and file pickers: "Linux").
+#   prepare <user>        ~/Android is made if missing (the user's, 0700) and gets the ACLs: Android's media group
+#                         (media_rw, gid 1023; Android's media service reads and writes through it) rwx, and default
+#                         ACLs so that files Android makes there are the user's to open, move and delete, and files
+#                         the user makes are readable and writable for Android. Then a pass over what the user
+#                         copied in (cp and file managers keep a file's own mode, which would leave Android
+#                         read-only): media_rw gets read+write on the user's files and folders inside.
+#   on <user> <pid>       prepare, then ~/Android is mounted (nosuid, nodev) on /data/media/0/Linux INSIDE the running
+#                         Android (mount namespace of its init, <pid>), after Android has finished starting: Android's
+#                         storage daemon (vold) makes its views of the internal storage as plain binds of /data/media
+#                         at boot, and only a mount made inside afterwards reaches them (propagation); a mount made on
+#                         the host before the start stays invisible to Android's apps. Nothing is mounted on the
+#                         host: when Android's container stops, the mount ends with it.
+#   status <pid>          "shared=yes|no" for that Android
+#   obb <VAR> <user> <package> <name> <size>   (item 3.2) stdin -> the app's expansion file
+#                         Android/obb/<package>/<name> in the user's Android data on the host (<VAR>/user/<user>/...),
+#                         owned as Android makes it (the app's user id, group ext_obb_rw); the name must be
+#                         main|patch.<version>.<package>.obb; free space checked; progress lines; nothing stays on
+#                         failure. The target is built only from the checked package and file name.
+#   obb-undo <VAR> <user> <package> <name>...  remove those (a failed install)
+#   watch <user> <pid>    (after "on", in the background while Android runs) changes made on the Linux side reach
+#                         Android: Android's media service keeps what it once saw of a folder (FUSE entries without a
+#                         time limit), so after Linux deletes, renames or rewrites a file Android would still see the
+#                         old one (and could not make a file of that name again). After each burst of changes in
+#                         ~/Android (inotify; 1.5 s quiet, at most every 3 s): new files of the user get the ACL,
+#                         the kernel's unused dentries and inodes are dropped (drop_caches 2: FUSE asks Android
+#                         again) and Android's media scanner looks at the Linux folder (gallery, file pickers). Ends
+#                         when Android's init (<pid>) ends.
+# Safety: every path is opened step by step with O_NOFOLLOW from a root-owned start (the user owns parts of both
+# trees and could swap a folder for a link); the mount uses the open folders (open_tree + move_mount), never a
+# path that could lead elsewhere. Only folders and plain files owned by the user get the ACL pass; links are never
+# followed; the pass stays on one file system and stops after 200000 entries.
+import ctypes, os, pwd, re, select, stat, struct, subprocess, sys, time
+
+MEDIA_RW = 1023
+NAME = "Linux"          # the folder inside Android's internal storage
+FOLDER = "Android"      # the folder in the user's home
+MAX_ENTRIES = 200000
+# x86_64 system calls of the new mount API (Linux 5.2+; mount_setattr 5.12+)
+SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
+OPEN_TREE_CLONE, OPEN_TREE_CLOEXEC, AT_EMPTY_PATH = 1, 0o2000000, 0x1000
+MOVE_MOUNT_F_EMPTY_PATH, MOVE_MOUNT_T_EMPTY_PATH = 0x4, 0x40
+MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 0x2, 0x4
+O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def die(msg, code=1):
+    print("gobo-android-share: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+# ---- POSIX ACLs as the kernel stores them (system.posix_acl_access / _default), no setfacl needed ----
+USER_OBJ, USER, GROUP_OBJ, GROUP, MASK, OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+UNDEF = 0xFFFFFFFF
+
+
+def acl_pack(entries):
+    entries = sorted(entries, key=lambda e: (e[0], e[2]))
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", t, p, i) for t, p, i in entries)
+
+
+def acl_unpack(data):
+    if len(data) < 4 or struct.unpack("<I", data[:4])[0] != 2 or (len(data) - 4) % 8:
+        return None
+    return [struct.unpack("<HHI", data[4 + 8 * k:12 + 8 * k]) for k in range((len(data) - 4) // 8)]
+
+
+def get_acl(fd, name):
+    try:
+        return acl_unpack(os.getxattr(fd, name))
+    except OSError:
+        return None
+
+
+def folder_acls(uid):
+    """access and default ACL of a shared folder: owner rwx, owning group nothing (it is often the shared
+    "users" group), media_rw rwx, others nothing; default: the same plus the user (files Android makes)"""
+    access = [(USER_OBJ, 7, UNDEF), (GROUP_OBJ, 0, UNDEF), (GROUP, 7, MEDIA_RW), (MASK, 7, UNDEF), (OTHER, 0, UNDEF)]
+    default = [(USER_OBJ, 7, UNDEF), (USER, 7, uid), (GROUP_OBJ, 0, UNDEF), (GROUP, 7, MEDIA_RW),
+               (MASK, 7, UNDEF), (OTHER, 0, UNDEF)]
+    return access, default
+
+
+def fix_file(fd, st):
+    """a file of the user: media_rw may read and write it (execute if the owner may); owner, owning group and
+    others keep what they had; other named entries stay"""
+    want = 6 | (1 if st.st_mode & 0o100 else 0)
+    cur = get_acl(fd, "system.posix_acl_access")
+    if cur is None:
+        m = st.st_mode
+        cur = [(USER_OBJ, (m >> 6) & 7, UNDEF), (GROUP_OBJ, (m >> 3) & 7, UNDEF), (OTHER, m & 7, UNDEF)]
+    named = [e for e in cur if (e[0] == USER and e[2] != st.st_uid) or (e[0] == GROUP and e[2] != MEDIA_RW)]
+    base = {e[0]: e[1] for e in cur if e[0] in (USER_OBJ, GROUP_OBJ, OTHER)}
+    group_obj = base.get(GROUP_OBJ, 0)
+    old_mask = next((e[1] for e in cur if e[0] == MASK), None)
+    if old_mask is not None:
+        group_obj &= old_mask   # what the owning group could really do stays what it can do
+    mask = want | group_obj
+    for e in named:
+        mask |= e[1]
+    new = [(USER_OBJ, base.get(USER_OBJ, 6), UNDEF), (GROUP_OBJ, group_obj, UNDEF), (OTHER, base.get(OTHER, 0), UNDEF),
+           (GROUP, want, MEDIA_RW), (MASK, mask, UNDEF)] + named
+    if sorted(new) != sorted(cur):
+        os.setxattr(fd, "system.posix_acl_access", acl_pack(new))
+        return 1
+    return 0
+
+
+def fix_dir(fd, uid, top=False):
+    access, default = folder_acls(uid)
+    n = 0
+    if top:
+        os.fchmod(fd, 0o700)
+    else:
+        # a folder inside: media_rw rwx and the default ACL; owner and others as they were
+        st = os.fstat(fd)
+        m = st.st_mode
+        access = [(USER_OBJ, (m >> 6) & 7, UNDEF), (GROUP_OBJ, 0, UNDEF), (GROUP, 7, MEDIA_RW), (MASK, 7, UNDEF),
+                  (OTHER, m & 7, UNDEF)]
+    if sorted(get_acl(fd, "system.posix_acl_access") or []) != sorted(access):
+        os.setxattr(fd, "system.posix_acl_access", acl_pack(access)); n = 1
+    if sorted(get_acl(fd, "system.posix_acl_default") or []) != sorted(default):
+        os.setxattr(fd, "system.posix_acl_default", acl_pack(default)); n = 1
+    return n
+
+
+def acl_pass(top_fd, uid, top=True):
+    """the shared folder and everything of the user's inside it (Android's own files keep theirs)"""
+    changed = fix_dir(top_fd, uid, top=top)
+    dev = os.fstat(top_fd).st_dev
+    count = 0
+    stack = [os.dup(top_fd)]
+    while stack:
+        d = stack.pop()
+        try:
+            for name in os.listdir(d):
+                count += 1
+                if count > MAX_ENTRIES:
+                    os.close(d)
+                    for x in stack:
+                        os.close(x)
+                    print(f"share: more than {MAX_ENTRIES} entries in ~/{FOLDER}: the rest left as it is")
+                    return changed
+                try:
+                    st = os.stat(name, dir_fd=d, follow_symlinks=False)
+                except OSError:
+                    continue
+                if st.st_dev != dev or st.st_uid != uid:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    try:
+                        c = os.open(name, O_DIR, dir_fd=d)
+                    except OSError:
+                        continue
+                    changed += fix_dir(c, uid)
+                    stack.append(c)
+                elif stat.S_ISREG(st.st_mode):
+                    try:
+                        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=d)
+                    except OSError:
+                        continue
+                    try:
+                        if stat.S_ISREG(os.fstat(f).st_mode):
+                            changed += fix_file(f, os.fstat(f))
+                    finally:
+                        os.close(f)
+        finally:
+            os.close(d)
+    return changed
+
+
+# ---- safe paths ----
+def open_root_path(path):
+    """open an absolute path whose every part is root's and not writable by others (no links)"""
+    fd = os.open("/", O_DIR)
+    for part in [p for p in path.split("/") if p]:
+        try:
+            nfd = os.open(part, O_DIR, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = nfd
+        st = os.fstat(fd)
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            os.close(fd)
+            die(f"{path}: {part} is not root's alone")
+    return fd
+
+
+def open_under(fd, parts):
+    """open parts one by one below fd, links refused; returns the new fd (fd itself is not closed)"""
+    cur = os.dup(fd)
+    for part in parts:
+        try:
+            nfd = os.open(part, O_DIR, dir_fd=cur)
+        finally:
+            os.close(cur)
+        cur = nfd
+    return cur
+
+
+def user_info(name):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name or ""):
+        die("bad user name")
+    try:
+        pw = pwd.getpwnam(name)
+    except KeyError:
+        die(f"no user {name}")
+    if pw.pw_uid < 1000 or not pw.pw_dir.startswith("/") or ".." in pw.pw_dir.split("/"):
+        die(f"{name} is not an ordinary account")
+    return pw
+
+
+def home_folder(pw):
+    """the user's ~/Android, opened (made if missing, as the user's, 0700)"""
+    parent, base = os.path.split(pw.pw_dir.rstrip("/"))
+    pfd = open_root_path(parent)
+    try:
+        hfd = os.open(base, O_DIR, dir_fd=pfd)
+    except OSError:
+        die(f"{pw.pw_name}'s home {pw.pw_dir} cannot be opened")
+    finally:
+        os.close(pfd)
+    try:
+        if os.fstat(hfd).st_uid != pw.pw_uid:
+            die(f"{pw.pw_dir} is not {pw.pw_name}'s")
+        try:
+            fd = os.open(FOLDER, O_DIR, dir_fd=hfd)
+        except FileNotFoundError:
+            os.mkdir(FOLDER, 0o700, dir_fd=hfd)
+            fd = os.open(FOLDER, O_DIR, dir_fd=hfd)
+            os.fchown(fd, pw.pw_uid, pw.pw_gid)
+        except OSError as e:
+            die(f"~/{FOLDER} of {pw.pw_name} is not a folder (a link or a file?): {e.strerror}")
+    finally:
+        os.close(hfd)
+    if os.fstat(fd).st_uid != pw.pw_uid:
+        os.close(fd)
+        die(f"~/{FOLDER} does not belong to {pw.pw_name}")
+    return fd
+
+
+def mount_id(fd):
+    """the id of the mount fd lies on (name_to_handle_at: works without /proc, also inside Android)"""
+    handle = ctypes.create_string_buffer(struct.pack("<Ii", 128, 0) + bytes(128))
+    mid = ctypes.c_int(0)
+    if libc.name_to_handle_at(ctypes.c_int(fd), ctypes.c_char_p(b""), handle, ctypes.byref(mid), ctypes.c_int(AT_EMPTY_PATH)) != 0:
+        die(f"cannot read the mount of a folder: {os.strerror(ctypes.get_errno())}")
+    return mid.value
+
+
+def android_init(pid):
+    """the mount namespace of Android's init (the container's first process), opened"""
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", pid):
+        die("bad pid")
+    try:
+        ns = os.open(f"/proc/{pid}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        die(f"no process {pid}")
+    if os.stat(f"/proc/{pid}/ns/mnt").st_ino == os.stat("/proc/self/ns/mnt").st_ino:
+        die(f"process {pid} is not inside Android (same mount namespace as the system)")
+    return ns
+
+
+def sys_call(nr, *args):
+    r = libc.syscall(ctypes.c_long(nr), *args)
+    if r < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    return r
+
+
+def share_on(name, pid):
+    pw = user_info(name)
+    ns = android_init(pid)
+    hfd = home_folder(pw)
+    n = acl_pass(hfd, pw.pw_uid)
+    # a detached copy of the folder's mount (no path involved), nosuid and nodev
+    try:
+        tree = sys_call(SYS_OPEN_TREE, ctypes.c_int(hfd), ctypes.c_char_p(b""),
+                        ctypes.c_uint(OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_EMPTY_PATH))
+        attr = struct.pack("<QQQQ", MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, 0, 0, 0)
+        buf = ctypes.create_string_buffer(attr, len(attr))
+        sys_call(SYS_MOUNT_SETATTR, ctypes.c_int(tree), ctypes.c_char_p(b""), ctypes.c_uint(AT_EMPTY_PATH),
+                 buf, ctypes.c_size_t(len(attr)))
+    except OSError as e:
+        die(f"could not take ~/{FOLDER} for Android: {e.strerror}")
+    os.close(hfd)
+    # into Android's mount namespace: its root is now "/"
+    if libc.setns(ns, 0x00020000) != 0:
+        die(f"could not enter Android's mount namespace: {os.strerror(ctypes.get_errno())}")
+    os.close(ns)
+    rfd = os.open("/", O_DIR)
+    try:
+        sfd = open_under(rfd, ["data", "media", "0"])
+    except OSError:
+        die("Android's internal storage (/data/media/0) is not there yet")
+    finally:
+        os.close(rfd)
+    st = os.fstat(sfd)
+    if st.st_uid != MEDIA_RW or st.st_gid != MEDIA_RW:
+        die("Android's internal storage folder is not Android's (media_rw)")
+    try:
+        os.mkdir(NAME, 0o770, dir_fd=sfd)
+    except FileExistsError:
+        pass
+    tfd = os.open(NAME, O_DIR, dir_fd=sfd)
+    if mount_id(tfd) != mount_id(sfd):
+        print(f"share: ~/{FOLDER} is shown already")
+        return
+    if os.listdir(tfd):
+        die(f"Android's folder {NAME} has files of its own (not shown: they would be hidden; move them away in Android)")
+    os.fchown(tfd, MEDIA_RW, MEDIA_RW)
+    os.fchmod(tfd, 0o770)
+    try:
+        sys_call(SYS_MOVE_MOUNT, ctypes.c_int(tree), ctypes.c_char_p(b""), ctypes.c_int(tfd), ctypes.c_char_p(b""),
+                 ctypes.c_uint(MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH))
+    except OSError as e:
+        die(f"could not show ~/{FOLDER} in Android: {e.strerror}")
+    print(f"share: ~/{FOLDER} shown in Android as {NAME} ({n} ACL change(s))")
+
+
+def share_status(pid):
+    ns = android_init(pid)
+    os.close(ns)
+    with open(f"/proc/{pid}/mountinfo") as f:
+        yes = any(line.split()[4] == "/data/media/0/" + NAME for line in f)
+    print("shared=" + ("yes" if yes else "no"))
+
+
+# ---- the watcher ----
+IN_CLOSE_WRITE, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x8, 0x40, 0x80, 0x100, 0x200
+IN_DELETE_SELF, IN_MOVE_SELF, IN_Q_OVERFLOW, IN_IGNORED, IN_ISDIR, IN_ONLYDIR = 0x400, 0x800, 0x4000, 0x8000, 0x40000000, 0x1000000
+WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR
+MAX_WATCHES = 20000
+
+
+class Watcher:
+    def __init__(self, top_fd, uid):
+        self.uid = uid
+        self.ino = libc.inotify_init1(0o2000000 | 0o4000)   # IN_CLOEXEC | IN_NONBLOCK
+        if self.ino < 0:
+            die(f"inotify: {os.strerror(ctypes.get_errno())}")
+        self.wds = {}      # wd -> dir fd
+        self.dev = os.fstat(top_fd).st_dev
+        self.top = top_fd
+        self.add_tree(self.top)
+
+    def add(self, fd):
+        if len(self.wds) >= MAX_WATCHES:
+            return
+        wd = libc.inotify_add_watch(self.ino, f"/proc/self/fd/{fd}".encode(), WATCH_MASK)
+        if wd < 0:
+            os.close(fd)
+            return
+        if wd in self.wds:
+            os.close(self.wds[wd])
+        self.wds[wd] = fd
+
+    def add_tree(self, fd):
+        """watch fd (kept open) and every folder below it (same file system, no links)"""
+        stack = [fd]
+        while stack and len(self.wds) < MAX_WATCHES:
+            d = stack.pop()
+            self.add(d)
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for name in names:
+                try:
+                    st = os.stat(name, dir_fd=d, follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode) and st.st_dev == self.dev:
+                        stack.append(os.open(name, O_DIR, dir_fd=d))
+                except OSError:
+                    pass
+
+    def reset(self):
+        for fd in self.wds.values():
+            if fd != self.top:
+                os.close(fd)
+        os.close(self.ino)
+        self.__init__(self.top, self.uid)
+
+    def read(self):
+        """the events waiting: list of (dir fd, name, mask)"""
+        out = []
+        try:
+            data = os.read(self.ino, 65536)
+        except BlockingIOError:
+            return out
+        i = 0
+        while i + 16 <= len(data):
+            wd, mask, _cookie, ln = struct.unpack_from("<iIII", data, i)
+            name = data[i + 16:i + 16 + ln].split(b"\0", 1)[0].decode(errors="surrogateescape")
+            i += 16 + ln
+            if mask & IN_Q_OVERFLOW:
+                out.append((None, "", mask))
+            elif mask & IN_IGNORED:
+                fd = self.wds.pop(wd, None)
+                if fd is not None and fd != self.top:
+                    os.close(fd)
+            elif wd in self.wds:
+                out.append((self.wds[wd], name, mask))
+        return out
+
+    def settle(self, events):
+        """the ACL for what the user put in; watches for new folders"""
+        for d, name, mask in events:
+            if d is None or not name or not mask & (IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE):
+                continue
+            try:
+                st = os.stat(name, dir_fd=d, follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev != self.dev:
+                continue
+            try:
+                if stat.S_ISDIR(st.st_mode):
+                    c = os.open(name, O_DIR, dir_fd=d)
+                    if st.st_uid == self.uid:
+                        acl_pass_dir(c, self.uid)
+                    self.add_tree(c)
+                elif stat.S_ISREG(st.st_mode) and st.st_uid == self.uid:
+                    f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=d)
+                    try:
+                        fst = os.fstat(f)
+                        if stat.S_ISREG(fst.st_mode):
+                            fix_file(f, fst)
+                    finally:
+                        os.close(f)
+            except OSError:
+                pass
+
+
+def acl_pass_dir(fd, uid):
+    """acl_pass for a folder inside the shared one (not the top: its mode stays)"""
+    acl_pass(fd, uid, top=False)
+
+
+def share_watch(name, pid):
+    pw = user_info(name)
+    ns = android_init(pid)
+    os.close(ns)
+    hfd = home_folder(pw)
+    w = Watcher(hfd, pw.pw_uid)   # keeps hfd
+    helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "gobo-android-helper")
+    last = 0.0
+    while os.path.exists(f"/proc/{pid}"):
+        r, _, _ = select.select([w.ino], [], [], 5)
+        if not r:
+            continue
+        events = w.read()
+        # the burst: until 1.5 s without events (at most 10 s)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10:
+            r, _, _ = select.select([w.ino], [], [], 1.5)
+            if not r:
+                break
+            events += w.read()
+        if any(d is None for d, _, _ in events):
+            w.reset()
+        w.settle(events)
+        wait = 3 - (time.monotonic() - last)
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            with open("/proc/sys/vm/drop_caches", "w") as f:
+                f.write("2")
+        except OSError:
+            pass
+        subprocess.run([helper, "android", "media-scan"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60, check=False)
+        last = time.monotonic()
+
+
+# ---- expansion files (.obb) of an app (0.13.2 item 3.2) ----
+OBB_GID = 1079   # ext_obb_rw
+OBB_NAME = re.compile(r"(main|patch)\.([0-9]{1,10})\.(.+)\.obb")
+PKG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}(\.[A-Za-z0-9_]{1,100}){1,20}")
+
+
+def obb_dirs(var, name, pkg):
+    """-> (pw, app uid, fd of Android/obb) for the user's Android data on the host (every step O_NOFOLLOW)"""
+    pw = user_info(name)
+    if not PKG_RE.fullmatch(pkg):
+        die("bad package name")
+    vfd = var_fd(var)
+    try:
+        ufd = open_under(vfd, ["user", pw.pw_name])
+    except OSError:
+        die("this user has no Android data yet (start Android once)")
+    finally:
+        os.close(vfd)
+    if os.fstat(ufd).st_uid != pw.pw_uid:
+        die("Android's data folder of this user is not theirs")
+    try:
+        dfd = open_under(ufd, ["waydroid", "data"])
+    except OSError:
+        die("Android's data is not there yet (start Android once)")
+    finally:
+        os.close(ufd)
+    try:
+        afd = open_under(dfd, ["data", pkg])
+        app_uid = os.fstat(afd).st_uid
+        os.close(afd)
+    except OSError:
+        die(f"{pkg} is not installed in Android")
+    if not 10000 <= app_uid <= 19999:
+        die(f"{pkg} has no app user id ({app_uid})")
+    try:
+        ofd = open_under(dfd, ["media", "0", "Android", "obb"])
+    except OSError:
+        die("Android's folder Android/obb is not there")
+    finally:
+        os.close(dfd)
+    st = os.fstat(ofd)
+    if st.st_uid != MEDIA_RW or st.st_gid != OBB_GID:
+        die("Android/obb is not Android's")
+    return pw, app_uid, ofd
+
+
+def var_fd(var):
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", var) or ".." in var.split("/"):
+        die("bad data folder")
+    return open_root_path(var)
+
+
+def obb_put(var, name, pkg, obb, size):
+    """stdin -> Android/obb/<pkg>/<obb> (the app's, as Android makes them: folder app:ext_obb_rw 2770 with an ACL for
+    the app, file app:ext_obb_rw 0660); progress on stdout; on failure nothing of this copy stays"""
+    m = OBB_NAME.fullmatch(obb)
+    if not m or m.group(3) != pkg:
+        die(f"{obb} is not a data file of {pkg} (expected main.<version>.{pkg}.obb or patch.<version>.{pkg}.obb)")
+    if not re.fullmatch(r"[0-9]{1,15}", size):
+        die("bad size")
+    size = int(size)
+    pw, app_uid, ofd = obb_dirs(var, name, pkg)
+    created = False
+    try:
+        os.mkdir(pkg, 0o2770, dir_fd=ofd)
+        created = True
+    except FileExistsError:
+        pass
+    pfd = os.open(pkg, O_DIR, dir_fd=ofd)
+    st = os.fstat(pfd)
+    tmp = "." + obb + ".part"
+    ok = False
+    try:
+        if created:
+            os.fchown(pfd, app_uid, OBB_GID)
+            os.fchmod(pfd, 0o2770)
+            acl = [(USER_OBJ, 7, UNDEF), (GROUP_OBJ, 7, UNDEF), (GROUP, 7, app_uid), (MASK, 7, UNDEF), (OTHER, 0, UNDEF)]
+            os.setxattr(pfd, "system.posix_acl_access", acl_pack(acl))
+            os.setxattr(pfd, "system.posix_acl_default", acl_pack(acl))
+        elif st.st_uid not in (app_uid, MEDIA_RW):
+            die(f"Android/obb/{pkg} belongs to another app")
+        sv = os.statvfs(pfd)
+        free = sv.f_bavail * sv.f_frsize
+        if free < size + (64 << 20):
+            die(f"not enough free space: {size >> 20} MB needed, {free >> 20} MB free")
+        try:
+            old = os.stat(obb, dir_fd=pfd, follow_symlinks=False)
+            if stat.S_ISREG(old.st_mode) and old.st_size == size:
+                print(f"obb: {obb} is there already (same size)", flush=True)
+                ok = True
+                return
+        except FileNotFoundError:
+            old = None
+        try:
+            os.unlink(tmp, dir_fd=pfd)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o660, dir_fd=pfd)
+        try:
+            os.fchown(fd, app_uid, OBB_GID)
+            os.fchmod(fd, 0o660)
+            done, step, src = 0, max(size // 50, 1 << 20), sys.stdin.buffer
+            nxt = step
+            while True:
+                buf = src.read(4 << 20)
+                if not buf:
+                    break
+                done += len(buf)
+                if done > size:
+                    die(f"{obb}: more data than its size")
+                _write_all(fd, buf)
+                if done >= nxt:
+                    print(f"obb: {obb} {done * 100 // max(size, 1)} % ({done >> 20} of {size >> 20} MB)", flush=True)
+                    nxt += step
+            if done != size:
+                die(f"{obb}: only {done} of {size} bytes arrived")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, obb, src_dir_fd=pfd, dst_dir_fd=pfd)
+        print(f"obb: installed {obb} ({'replaced' if old else 'new'})", flush=True)
+        ok = True
+    finally:
+        if not ok:
+            try:
+                os.unlink(tmp, dir_fd=pfd)
+            except OSError:
+                pass
+            if created:
+                try:
+                    os.rmdir(pkg, dir_fd=ofd)
+                except OSError:
+                    pass
+        os.close(pfd)
+        os.close(ofd)
+
+
+def _write_all(fd, buf):
+    mv = memoryview(buf)
+    while mv:
+        n = os.write(fd, mv)
+        mv = mv[n:]
+
+
+def obb_undo(var, name, pkg, names):
+    """remove these expansion files of pkg (a failed install), and the folder when it is empty then"""
+    pw, app_uid, ofd = obb_dirs(var, name, pkg)
+    try:
+        pfd = os.open(pkg, O_DIR, dir_fd=ofd)
+    except OSError:
+        os.close(ofd)
+        return
+    for obb in names:
+        m = OBB_NAME.fullmatch(obb)
+        if m and m.group(3) == pkg:
+            try:
+                os.unlink(obb, dir_fd=pfd)
+                print(f"obb: removed {obb}")
+            except OSError:
+                pass
+    os.close(pfd)
+    try:
+        os.rmdir(pkg, dir_fd=ofd)
+    except OSError:
+        pass
+    os.close(ofd)
+
+
+def main(a):
+    if os.getuid() != 0:
+        die("must run as root")
+    if len(a) == 2 and a[0] == "prepare":
+        pw = user_info(a[1])
+        hfd = home_folder(pw)
+        print(f"share: ~/{FOLDER} ready ({acl_pass(hfd, pw.pw_uid)} ACL change(s))")
+        os.close(hfd)
+    elif len(a) == 3 and a[0] == "on":
+        share_on(a[1], a[2])
+    elif len(a) == 6 and a[0] == "obb":
+        obb_put(a[1], a[2], a[3], a[4], a[5])
+    elif len(a) >= 5 and a[0] == "obb-undo":
+        obb_undo(a[1], a[2], a[3], a[4:])
+    elif len(a) == 3 and a[0] == "watch":
+        share_watch(a[1], a[2])
+    elif len(a) == 2 and a[0] == "status":
+        share_status(a[1])
+    else:
+        die("usage: prepare <user> | on <user> <pid of Android's init> | watch <user> <pid> | status <pid> | obb <VAR> <user> <package> <name> <size> | obb-undo <VAR> <user> <package> <name>...", 2)
+
+
+main(sys.argv[1:])

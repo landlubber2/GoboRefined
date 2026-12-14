@@ -1,4 +1,4 @@
--- Hotspot (0.8.2, experimental): share this computer's connection (usually the cable) with
+-- Hotspot: share this computer's connection (usually the cable) with phones and other devices.
 -- phones and other computers over its Wi-Fi adapter. Root work = gobo-settings-helper
 -- "hotspot-set" (name + password on stdin; only the derived key is stored, root only) and
 -- "hotspot on|off" (wpa_supplicant in access point mode, dnsmasq for addresses, iptables NAT).
@@ -6,15 +6,42 @@
 -- autoconnect" as the user, so known Wi-Fi networks come back. Not kept over a restart.
 -- The page itself only reads world-readable files: the name, the run state, the lease list.
 local P = { id = "hotspot", title = "Hotspot", icon = "network-wireless-hotspot" }
+local qrcode = require("qrcode")
 
 local NAME_FILE = "/Data/Variable/lib/gobo-settings/hotspot.name"
 local RUN = "/Data/Variable/run/gobo-hotspot"
+
+local function make_qr_widget(Gtk, payload)
+   local mat, n = qrcode.encode(payload)
+   if not mat then return nil end
+   local quiet = 4
+   local total = n + quiet * 2
+   local scale = math.max(4, math.floor(200 / total))
+   local px = total * scale
+   local da = Gtk.DrawingArea { width_request = px, height_request = px, halign = Gtk.Align.START }
+   da.on_draw = function(_, cr)
+      cr:set_source_rgb(1, 1, 1)
+      cr:rectangle(0, 0, px, px)
+      cr:fill()
+      cr:set_source_rgb(0, 0, 0)
+      for y = 1, n do
+         for x = 1, n do
+            if mat[y][x] then
+               cr:rectangle((x - 1 + quiet) * scale, (y - 1 + quiet) * scale, scale, scale)
+            end
+         end
+      end
+      cr:fill()
+      return false
+   end
+   return da
+end
 
 function P.build(C)
    local Gtk, GLib = C.Gtk, C.GLib
    local outer, box = C.page("Wi-Fi hotspot",
       "Shares this computer's internet connection (usually the cable) with phones and other computers over its Wi-Fi adapter.")
-   box:pack_start(C.text("Experimental: not yet tested on real hardware.", "dim-label"), false, false, 0)
+   box:pack_start(C.text("Requires a Wi-Fi adapter that supports Access Point (AP) mode.", "dim-label"), false, false, 0)
 
    local function wifi_iface()
       for name in C.pread("ls -1 /sys/class/net"):gmatch("[^\n]+") do
@@ -40,7 +67,27 @@ function P.build(C)
    local sw = Gtk.Switch { valign = Gtk.Align.CENTER }
    local status = C.text("")
    local details = Gtk.Box { orientation = Gtk.Orientation.VERTICAL, spacing = 6 }
+   local qr_box = Gtk.Box { orientation = Gtk.Orientation.VERTICAL, spacing = 6 }
    local setting, busy = false, false
+   local qr_ssid, qr_pw = nil, nil
+   local qr_button
+
+   local function update_qr_ui()
+      C.clear(qr_box)
+      if qr_ssid and qr_pw and qr_ssid ~= "" and qr_pw ~= "" then
+         local payload = qrcode.wifi_payload(qr_ssid, qr_pw)
+         local da = make_qr_widget(Gtk, payload)
+         if da then
+            qr_box:pack_start(C.text("Scan with your phone's camera to join \"" .. qr_ssid .. "\":", "gobo-value"), false, false, 0)
+            qr_box:pack_start(da, false, false, 0)
+         end
+      end
+      qr_box:show_all()
+      if qr_button then
+         qr_button.label = (qr_ssid and qr_pw) and "Hide QR code" or "Show QR code"
+         qr_button.sensitive = saved_name() ~= ""
+      end
+   end
 
    local refresh, start
    local function edit_settings(then_start)
@@ -61,6 +108,8 @@ function P.build(C)
       C.helper({ "hotspot-set" }, v.name .. "\n" .. v.pw .. "\n", function(ok, out)
          busy = false
          if not ok then C.error(C.clean_error(out)) refresh() return end
+         qr_ssid, qr_pw = v.name, v.pw
+         update_qr_ui()
          if then_start then
             start(refresh)
          else
@@ -112,6 +161,22 @@ function P.build(C)
    end
 
    local edit_button = C.button("Name and password...", function() edit_settings(false) end)
+   qr_button = C.button("Show QR code", function()
+      if qr_ssid and qr_pw then
+         qr_ssid, qr_pw = nil, nil
+         update_qr_ui()
+         return
+      end
+      busy = true
+      C.helper({ "hotspot-qr" }, nil, function(ok, out)
+         busy = false
+         if not ok then C.error(C.clean_error(out)) return end
+         local s, p = out:match("^([^\r\n]+)\r?\n([^\r\n]+)")
+         if not s or not p then C.error("Could not read saved hotspot details.") return end
+         qr_ssid, qr_pw = s, p
+         update_qr_ui()
+      end)
+   end)
 
    refresh = function()
       local ifc = wifi_iface()
@@ -122,6 +187,7 @@ function P.build(C)
       setting = false
       sw.sensitive = ifc ~= nil or st ~= nil
       edit_button.sensitive = true
+      if qr_button then qr_button.sensitive = saved_name() ~= "" end
       C.clear(details)
       if not ifc and not st then
          status.label = "Needs a Wi-Fi adapter. None was found; plug one in and this page notices it."
@@ -150,8 +216,10 @@ function P.build(C)
    box:pack_start(line, false, false, 0)
    box:pack_start(status, false, false, 0)
    box:pack_start(details, false, false, 0)
-   box:pack_start(C.row(edit_button, C.button("Refresh", function() refresh() end)), false, false, 0)
+   box:pack_start(qr_box, false, false, 0)
+   box:pack_start(C.row(edit_button, qr_button, C.button("Refresh", function() refresh() end)), false, false, 0)
    refresh()
+   update_qr_ui()
 
    -- notice an adapter being plugged in or out, and devices joining
    GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 4, function()

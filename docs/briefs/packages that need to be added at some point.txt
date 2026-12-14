@@ -1,0 +1,75 @@
+this file is a list of packages that are currently missing and lots of apps expect them.
+if you include them in some update you can delete it from the list below. don't touch this head part.:
+
+
+GoboRefined - commonly needed packages that are missing
+Checked on the laptop (GoboRefined 0.10.7), 2026-11-30, by actual library/command, not just /Programs names.
+
+=====================================================================
+HIGH PRIORITY (many apps break without these)
+=====================================================================
+[ ] GStreamer         - media playback in GTK/WebKit/Electron apps
+[ ] GStreamer-Plugins-Base
+[ ] GStreamer-Plugins-Good
+[ ] Opus              - audio codec (web, Discord, Zoom); also enable in FFmpeg
+[ ] Libvpx            - VP8/VP9 video; also enable in FFmpeg
+[ ] Dav1d             - AV1 video decoding; also enable in FFmpeg
+[ ] GTK4              - most new GNOME-style apps
+[ ] Libadwaita        - same
+[ ] Libsoup3          - newer GTK apps, WebKitGTK (only Libsoup 2 installed)
+[ ] XDG-Desktop-Portal (+ XDG-Desktop-Portal-GTK) - file pickers in sandboxed/Electron apps, screen sharing, Flatpak
+[ ] Libgudev          - lots of GTK hardware-related software
+[ ] Libinput          - modern touchpad/input driver (currently old evdev/synaptics X drivers); required for Wayland
+
+=====================================================================
+MEDIUM PRIORITY
+=====================================================================
+[ ] UDisks2           - mounting drives from the file manager
+[ ] UPower            - battery info in panels/apps
+[ ] NetworkManager    - many apps expect it (skip if GoboNet is meant to replace it)
+[ ] PipeWire + WirePlumber - Wayland screen sharing, modern audio; can run alongside PulseAudio
+[ ] Notification daemon (Dunst or xfce4-notifyd) - LibNotify exists but nothing displays notifications
+[ ] Gnome-Keyring     - LibSecret exists but no keyring daemon (browsers, editors, Git credentials)
+[ ] GnuPG             - libs + Pinentry present but no `gpg` (package signing, Git)
+[ ] Chrony            - clock sync, no NTP daemon found
+[ ] Cronie            - scheduled jobs
+[ ] Logrotate         - log cleanup
+[ ] P7zip             - 7z archives
+[ ] ISO-Codes         - expected by many GTK apps
+[ ] Hwdata            - device names for lspci/lsusb
+
+=====================================================================
+NICE TO HAVE
+=====================================================================
+[ ] Noto-Fonts        - no Noto at all
+[ ] Noto-CJK          - only 2-3 fonts cover Chinese/Japanese
+[ ] Brotli            - newer Curl features
+[ ] Nghttp2           - HTTP/2 for Curl
+[ ] Libssh2           - SFTP/SCP in Curl
+[ ] Libheif           - iPhone photos (HEIC)
+[ ] Libjxl            - JPEG XL
+[ ] Libavif           - AVIF images
+[ ] Libmtp            - Android phones
+[ ] Libimobiledevice  - iPhones
+[ ] Samba-Client      - Windows network shares in PCManFM
+[ ] SANE              - scanners
+[ ] Flatpak + Bubblewrap - route to apps you don't package yourself
+[ ] Meson             - build system for most GNOME/freedesktop software
+[ ] Ninja             - same
+[ ] GDB               - debugging
+[ ] Nftables          - modern firewall tool
+[ ] Ethtool           - network interface tool
+[ ] Bind-Utils (dig)  - DNS lookups
+
+=====================================================================
+SUGGESTED BUILD ORDER
+=====================================================================
+1. Meson, Ninja
+2. Elogind -> Duktape -> Polkit -> Polkit-Gnome (or LXSession)
+3. Opus, Libvpx, Dav1d -> rebuild FFmpeg
+4. GStreamer -> Plugins-Base -> Plugins-Good
+5. Libsoup3, GTK4, Libadwaita, XDG-Desktop-Portal
+6. Everything else
+
+After Polkit ships: AnyDesk in ~/Applications/AnyDesk can drop its wrapper.
+Delete lib/ and rename anydesk.bin back to anydesk.

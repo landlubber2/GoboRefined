@@ -1,0 +1,201 @@
+diff -ruN pcmanfm-a/src/main-win.c pcmanfm-b/src/main-win.c
+--- pcmanfm-a/src/main-win.c	2026-11-27 18:09:15.594620800 +0100
++++ pcmanfm-b/src/main-win.c	2026-11-27 18:13:24.110488100 +0100
+@@ -143,6 +143,141 @@
+ 
+ #include "main-win-ui.c" /* ui xml definitions and actions */
+ 
++#if GTK_CHECK_VERSION(3, 10, 0)
++/* GoboRefined 0.11.6: merge the menubar and our exact flat 46x32 vector _ [] x buttons
++ * into a single GtkHeaderBar (gtk_window_set_titlebar) so AwesomeWM respects
++ * requests_no_titlebar with zero double titlebar and zero visual mismatch. */
++static void gobo_install_headerbar_css(void)
++{
++    static gboolean installed = FALSE;
++    GtkCssProvider *prov;
++    static const char *css =
++        "headerbar.gobo-pcmanfm-hb {"
++        "  min-height: 32px; padding: 0; margin: 0; border-radius: 0;"
++        "  box-shadow: none; background-image: none;"
++        "  border-bottom: 1px solid alpha(@theme_fg_color, 0.08);"
++        "}"
++        "headerbar.gobo-pcmanfm-hb menubar {"
++        "  background: transparent; border: none; box-shadow: none;"
++        "  padding: 0 2px; margin: 0; min-height: 32px;"
++        "}"
++        "headerbar.gobo-pcmanfm-hb menubar > menuitem {"
++        "  padding: 4px 8px;"
++        "}"
++        "headerbar.gobo-pcmanfm-hb button.gobo-win-btn {"
++        "  min-width: 46px; min-height: 32px; padding: 0; margin: 0;"
++        "  border: none; border-radius: 0; box-shadow: none;"
++        "  background: transparent; background-image: none;"
++        "}"
++        "headerbar.gobo-pcmanfm-hb button.gobo-win-btn:hover {"
++        "  background: alpha(@theme_fg_color, 0.10);"
++        "}"
++        "headerbar.gobo-pcmanfm-hb button.gobo-win-close:hover {"
++        "  background: #c42b1c; color: #ffffff;"
++        "}";
++    if (installed)
++        return;
++    installed = TRUE;
++    prov = gtk_css_provider_new();
++    gtk_css_provider_load_from_data(prov, css, -1, NULL);
++    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
++                                              GTK_STYLE_PROVIDER(prov),
++                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++    g_object_unref(prov);
++}
++
++static gboolean gobo_draw_win_btn(GtkWidget *w, cairo_t *cr, gpointer user_data)
++{
++    int kind = GPOINTER_TO_INT(user_data);
++    FmMainWin *win = FM_MAIN_WIN(g_object_get_data(G_OBJECT(w), "gobo-win"));
++    GtkStyleContext *sc = gtk_widget_get_style_context(w);
++    GdkRGBA fg;
++    int bw = gtk_widget_get_allocated_width(w);
++    int bh = gtk_widget_get_allocated_height(w);
++    double cx = (int)(bw / 2) + 0.5;
++    double cy = (int)(bh / 2) + 0.5;
++
++    gtk_style_context_get_color(sc, gtk_widget_get_state_flags(w), &fg);
++    gdk_cairo_set_source_rgba(cr, &fg);
++    cairo_set_line_width(cr, 1.0);
++
++    if (kind == 0) /* minimize */
++    {
++        cairo_move_to(cr, cx - 5.0, cy);
++        cairo_line_to(cr, cx + 5.0, cy);
++    }
++    else if (kind == 1) /* maximize / restore */
++    {
++        if (win && win->maximized)
++        {
++            cairo_rectangle(cr, cx - 5.0, cy - 3.0, 8.0, 8.0);
++            cairo_move_to(cr, cx - 3.0, cy - 3.0);
++            cairo_line_to(cr, cx - 3.0, cy - 5.0);
++            cairo_line_to(cr, cx + 5.0, cy - 5.0);
++            cairo_line_to(cr, cx + 5.0, cy + 3.0);
++            cairo_line_to(cr, cx + 3.0, cy + 3.0);
++        }
++        else
++        {
++            cairo_rectangle(cr, cx - 5.0, cy - 5.0, 10.0, 10.0);
++        }
++    }
++    else /* close */
++    {
++        cairo_move_to(cr, cx - 5.0, cy - 5.0);
++        cairo_line_to(cr, cx + 5.0, cy + 5.0);
++        cairo_move_to(cr, cx + 5.0, cy - 5.0);
++        cairo_line_to(cr, cx - 5.0, cy + 5.0);
++    }
++    cairo_stroke(cr);
++    return FALSE;
++}
++
++static void on_gobo_min_clicked(GtkButton *b, FmMainWin *win)
++{
++    (void)b;
++    gtk_window_iconify(GTK_WINDOW(win));
++}
++
++static void on_gobo_max_clicked(GtkButton *b, FmMainWin *win)
++{
++    (void)b;
++    if (win->maximized)
++        gtk_window_unmaximize(GTK_WINDOW(win));
++    else
++        gtk_window_maximize(GTK_WINDOW(win));
++}
++
++static void on_gobo_close_clicked(GtkButton *b, FmMainWin *win)
++{
++    (void)b;
++    gtk_window_close(GTK_WINDOW(win));
++}
++
++static GtkWidget *gobo_make_win_btn(FmMainWin *win, int kind, const char *tip,
++                                    GCallback cb, gboolean is_close)
++{
++    GtkWidget *btn = gtk_button_new();
++    GtkWidget *da = gtk_drawing_area_new();
++    GtkStyleContext *sc = gtk_widget_get_style_context(btn);
++
++    gtk_widget_set_can_focus(btn, FALSE);
++    gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
++    gtk_widget_set_size_request(btn, 46, 32);
++    gtk_widget_set_size_request(da, 46, 32);
++    gtk_widget_set_tooltip_text(btn, tip);
++    gtk_style_context_add_class(sc, "gobo-win-btn");
++    if (is_close)
++        gtk_style_context_add_class(sc, "gobo-win-close");
++    g_object_set_data(G_OBJECT(da), "gobo-win", win);
++    g_signal_connect(da, "draw", G_CALLBACK(gobo_draw_win_btn), GINT_TO_POINTER(kind));
++    gtk_container_add(GTK_CONTAINER(btn), da);
++    g_signal_connect(btn, "clicked", cb, win);
++    return btn;
++}
++#endif
++
++
+ static GSList* all_wins = NULL;
+ static GtkAboutDialog* about_dlg = NULL;
+ static GtkWidget* key_nav_list_dlg = NULL;
+@@ -955,7 +1090,32 @@
+     if (atk_obj)
+         atk_object_set_name(atk_obj, _("History"));
+ 
++#if GTK_CHECK_VERSION(3, 10, 0)
++    {
++        /* GoboRefined 0.11.6: single top bar with menubar + our flat 46x32 _ [] x buttons */
++        GtkWidget *hb, *btns, *bmin, *bmax, *bclose;
++        gobo_install_headerbar_css();
++        hb = gtk_header_bar_new();
++        gtk_style_context_add_class(gtk_widget_get_style_context(hb), "gobo-pcmanfm-hb");
++        gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(hb), FALSE);
++        gtk_header_bar_set_has_subtitle(GTK_HEADER_BAR(hb), FALSE);
++        gtk_header_bar_set_custom_title(GTK_HEADER_BAR(hb), gtk_label_new(""));
++        gtk_header_bar_pack_start(GTK_HEADER_BAR(hb), menubar);
++        btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
++        bmin = gobo_make_win_btn(win, 0, _("Minimize"), G_CALLBACK(on_gobo_min_clicked), FALSE);
++        bmax = gobo_make_win_btn(win, 1, _("Maximize"), G_CALLBACK(on_gobo_max_clicked), FALSE);
++        bclose = gobo_make_win_btn(win, 2, _("Close"), G_CALLBACK(on_gobo_close_clicked), TRUE);
++        win->max_btn = bmax;
++        gtk_box_pack_start(GTK_BOX(btns), bmin, FALSE, FALSE, 0);
++        gtk_box_pack_start(GTK_BOX(btns), bmax, FALSE, FALSE, 0);
++        gtk_box_pack_start(GTK_BOX(btns), bclose, FALSE, FALSE, 0);
++        gtk_header_bar_pack_end(GTK_HEADER_BAR(hb), btns);
++        gtk_widget_show_all(hb);
++        gtk_window_set_titlebar(GTK_WINDOW(win), hb);
++    }
++#else
+     gtk_box_pack_start( vbox, menubar, FALSE, TRUE, 0 );
++#endif
+     gtk_box_pack_start( vbox, GTK_WIDGET(win->toolbar), FALSE, TRUE, 0 );
+ 
+     /* load bookmarks menu */
+@@ -1892,7 +2052,11 @@
+     if (evt->changed_mask & GDK_WINDOW_STATE_FULLSCREEN)
+         win->fullscreen = ((evt->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0);
+     if (evt->changed_mask & GDK_WINDOW_STATE_MAXIMIZED)
++    {
+         win->maximized = ((evt->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0);
++        if (win->max_btn)
++            gtk_widget_queue_draw(win->max_btn);
++    }
+     return FALSE;
+ }
+ 
+diff -ruN pcmanfm-a/src/main-win.h pcmanfm-b/src/main-win.h
+--- pcmanfm-a/src/main-win.h	2026-11-27 18:09:15.607660500 +0100
++++ pcmanfm-b/src/main-win.h	2026-11-27 18:13:24.110488100 +0100
+@@ -51,6 +51,7 @@
+     GtkRadioAction* first_view_mode;
+     GtkRadioAction* first_side_pane_mode;
+     GtkToolbar* toolbar;
++    GtkWidget* max_btn; /* GoboRefined 0.11.6: custom CSD headerbar maximize/restore button */
+     FmPathEntry* location;
+     FmPathBar* path_bar;
+     GtkNotebook* notebook;

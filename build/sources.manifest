@@ -45,8 +45,8 @@ intel-microcode 20261110      intel-microcode-20261110.tar.gz              989a5
 firefox         153.7.0esr    firefox-153.7.0esr.tar.xz                    7d2eb92ca3a7b2a83de092eb9b94c853980214de2fbfdccb2ac39d61c593c5a5  MPL-2.0              https://ftp.mozilla.org/pub/firefox/releases/153.7.0esr/linux-x86_64/en-US/firefox-153.7.0esr.tar.xz
 ca-bundle       2026-11-05    cacert-2026-11-05.pem                        427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285  MPL-2.0              https://curl.se/ca/cacert-2026-11-05.pem
 
-# 0.9.7 (downloaded 2026-11-18; GPG signature glibc-2.38.tar.xz.sig by the glibc release manager checked; the fixes of
-# the 2.38 stable branch are in the repository: spin/patches/glibc-2.38-branch-1970e818.patch):
+# 0.9.7 / 0.10.13 (P7): GPG signature glibc-2.38.tar.xz.sig by the glibc release manager checked; the fixes of
+# the 2.38 stable branch (release/2.38/master, 229 commits through 2026-11-24) are in spin/patches/glibc-2.38-branch-595fe1fd.patch:
 glibc           2.38          glibc-2.38.tar.xz                            fb82998998b2b29965467bc1b69d152e9c307d2cf301c9eafb4555b770ef3fd2  LGPL-2.1-or-later    https://ftp.gnu.org/gnu/glibc/glibc-2.38.tar.xz
 
 # Not downloaded by the build (already in the repository, listed for completeness):
@@ -223,3 +223,109 @@ mesa            2.1.1         rustc-hash-2.1.1.crate 357703d41365b4b27c590e3ed91
 mesa            2.0.87        syn-2.0.87.crate 25aa4ce346d03a6dcd68dd8b4010bcb74e54e62c90c573f394c46eae99aba32d  MIT-OR-Apache-2.0  https://static.crates.io/crates/syn/2.0.87/download
 mesa            1.0.12        unicode-ident-1.0.12.crate 3354b9ac3fae1ff6755cb6db53683adb661634f67557942dea4facebec0fee4b  (MIT-OR-Apache-2.0)-AND-Unicode-DFS-2016  https://static.crates.io/crates/unicode-ident/1.0.12/download
 cryptsetup      2.8.8         cryptsetup-2.8.8.tar.xz                      3acfa685f2dd7fcc832e0b77bc7093aa7da554a51ce8dafbb4138eaa854eee35  GPL-2.0-or-later-AND-LGPL-2.1-or-later https://cdn.kernel.org/pub/linux/utils/cryptsetup/v2.8/cryptsetup-2.8.8.tar.xz
+# 0.10.9 (P5a base refresh, downloaded 2026-11-24): security & network core built in stage 2 (glibc 2.38, ld.bfd).
+# OpenSSL 1.1.1w, OpenSSL 3.5.9 and Git 2.56.1 verified against official upstream sha256sums.
+zlib            1.4           zlib-1.4.tar.xz                              4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c  Zlib                 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz
+expat           2.11.0        expat-2.11.0.tar.xz                          61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa  MIT                  https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz
+libwebp         1.6.0         libwebp-1.6.0.tar.gz                         e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564  BSD-3-Clause         https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+freetype        2.15.0        freetype-2.15.0.tar.xz                       93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  FTL-OR-GPL-2.0-or-later https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+openssl11       1.1.1w        openssl-1.1.1w.tar.gz                        cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8  OpenSSL              https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1w/openssl-1.1.1w.tar.gz
+openssl         3.5.9         openssl-3.5.9.tar.gz                         603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  Apache-2.0           https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+sudo            1.9.17p2      sudo-1.9.17p2.tar.gz                         4a38a1ab3adb1199257edc2a7c4a2bd714665eb605b04368843b06dada2cfcfb  ISC-AND-BSD-3-Clause https://www.sudo.ws/dist/sudo-1.9.17p2.tar.gz
+curl            8.23.0        curl-8.23.0.tar.xz                           8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5  curl                 https://github.com/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.xz
+openssh         10.6p2        openssh-10.6p2.tar.gz                        9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b  SSH-OpenSSH          https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz
+wpa-supplicant  2.12          wpa_supplicant-2.12.tar.gz                   08e23937e16d0155e55cab2b51f51fbe10d80a1aa91c4e15442645059b737ef6  BSD-3-Clause         https://w1.fi/releases/wpa_supplicant-2.12.tar.gz
+nettle          3.10.2        nettle-3.10.2.tar.gz                         fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5  LGPL-3.0-or-later-OR-GPL-2.0-or-later https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz
+libtasn1        4.21.0        libtasn1-4.21.0.tar.gz                       1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87  LGPL-2.1-or-later    https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz
+gnutls          3.8.14        gnutls-3.8.14.tar.xz                         7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a  LGPL-2.1-or-later    https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz
+wget            1.25.0        wget-1.25.0.tar.gz                           766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784  GPL-3.0-or-later     https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz
+git             2.56.1        git-2.56.1.tar.xz                            f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f  GPL-2.0-only         https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz
+# 0.10.10 (P5b base refresh, downloaded 2026-11-24): BlueZ, Dnsmasq 2.93, DBus, GLib/GTK 3, image/XML/SQLite/Archive libs in stage 2 (glibc 2.38, ld.bfd).
+dnsmasq2        2.93          dnsmasq-2.93.tar.xz                          0c00d4e5c97c8306e5fb932b348b34269c9c29a0e7df0e8e82958b407092bc19  GPL-2.0-only-OR-GPL-3.0-only https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.xz
+libpng          1.6.59        libpng-1.6.59.tar.xz                         d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389  libpng-2.0           https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz
+libjpeg-turbo   3.2.1         libjpeg-turbo-3.2.1.tar.gz                   c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f  IJG-AND-BSD-3-Clause-AND-Zlib https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz
+tiff            4.7.2         tiff-4.7.2.tar.xz                            4996f0c4f93094719b1ca5c6279b20e588773ba8a247533e486416fb662ddb88  libtiff              https://download.osgeo.org/libtiff/tiff-4.7.2.tar.xz
+libxml2         2.13.9        libxml2-2.13.9.tar.xz                        a2c9ae7b770da34860050c309f903221c67830c86e4a7e760692b803df95143a  MIT                  https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz
+sqlite          3.54.1        sqlite-autoconf-3540100.tar.gz               926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e  blessing             https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz
+libarchive      3.8.11        libarchive-3.8.11.tar.xz                     a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  BSD-2-Clause         https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+p11-kit         0.26.6        p11-kit-0.26.6.tar.xz                        5fda95dc89964af32dbd8e01b139c166717cf96c4fee3d601bcd60bdb23d23c6  BSD-3-Clause         https://github.com/p11-glue/p11-kit/releases/download/0.26.6/p11-kit-0.26.6.tar.xz
+pcre2           10.49         pcre2-10.49.tar.gz                           929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae  BSD-3-Clause         https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz
+dbus            1.16.4        dbus-1.16.4.tar.xz                           d08b05526c2cb7966a5fb79210d6112b1aca3d135f315c1b302e14b4b0297dac  AFL-2.1-OR-GPL-2.0-or-later https://dbus.freedesktop.org/releases/dbus/dbus-1.16.4.tar.xz
+glib            2.88.4        glib-2.88.4.tar.xz                           25fd169f3b2f91fe2391ad297883ce0fcf30c69fc789ffd1c9672d1332b1c5a8  LGPL-2.1-or-later    https://download.gnome.org/sources/glib/2.88/glib-2.88.4.tar.xz
+atk             2.38.0        atk-2.38.0.tar.xz                            ac4de2a4ef4bd5665052952fe169657e65e895c5057dffb3c2a810f6191a0c36  LGPL-2.0-or-later    https://download.gnome.org/sources/atk/2.38/atk-2.38.0.tar.xz
+harfbuzz        15.2.0        harfbuzz-15.2.0.tar.xz                       e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb  MIT                  https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+gdk-pixbuf      2.44.8        gdk-pixbuf-2.44.8.tar.xz                     919f529512961a12e81cd4b4b466a48c3933469e7f9a310c6513cd4fb252ba3c  LGPL-2.1-or-later    https://download.gnome.org/sources/gdk-pixbuf/2.44/gdk-pixbuf-2.44.8.tar.xz
+gtk3            3.24.52       gtk-3.24.52.tar.bz2                          bc6d00d5eb0228bf0c427f1cadc132463d54577e8aec75a813fc0425a53b1e96  LGPL-2.0-or-later    https://gitlab.gnome.org/GNOME/gtk/-/archive/3.24.52/gtk-3.24.52.tar.bz2
+bluez           5.88          bluez-5.88.tar.xz                            6952c39eb5f8b0ee712cc50ab3bcff03be17c410dd97ca640f4849d9a1653ba3  GPL-2.0-or-later-AND-LGPL-2.1-or-later https://cdn.kernel.org/pub/linux/bluetooth/bluez-5.88.tar.xz
+# 0.10.12 (P5c base refresh, downloaded 2026-11-25): Xorg-Server 21.1 + ABI drivers + Python 3.13 runtime in stage 2 (glibc 2.38, ld.bfd).
+xorgproto       2026.1        xorgproto-2026.1.tar.xz                      f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290  MIT                  https://xorg.freedesktop.org/archive/individual/proto/xorgproto-2026.1.tar.xz
+libxcvt         0.1.3         libxcvt-0.1.3.tar.xz                         a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01  MIT                  https://xorg.freedesktop.org/archive/individual/lib/libxcvt-0.1.3.tar.xz
+pixman          0.46.4        pixman-0.46.4.tar.gz                         d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c  MIT                  https://www.cairographics.org/releases/pixman-0.46.4.tar.gz
+xorg-server     21.1.26       xorg-server-21.1.26.tar.xz                   c8609f9cdafde14de7ec7cb406dac9507add1d536df8d3c3e3d3d9c1cd864066  MIT                  https://xorg.freedesktop.org/archive/individual/xserver/xorg-server-21.1.26.tar.xz
+xf86-input-evdev 2.11.0       xf86-input-evdev-2.11.0.tar.xz               730022de934cc366bb12439daf202a7bfff52a028cf4573e457642e25a071315  MIT                  https://xorg.freedesktop.org/archive/individual/driver/xf86-input-evdev-2.11.0.tar.xz
+xf86-input-synaptics 1.10.0   xf86-input-synaptics-1.10.0.tar.xz           e0c26adb068edd0869f87a87f5e9127922d61c0265d7692a247a91a5cc1bb5c2  MIT                  https://xorg.freedesktop.org/archive/individual/driver/xf86-input-synaptics-1.10.0.tar.xz
+xf86-video-fbdev 0.5.1        xf86-video-fbdev-0.5.1.tar.xz                9c2bc0fb9af092804138e8d5cb5627cabf2919ef60f0d1544a95c4ac2047f387  MIT                  https://xorg.freedesktop.org/archive/individual/driver/xf86-video-fbdev-0.5.1.tar.xz
+xf86-video-vesa 2.6.0         xf86-video-vesa-2.6.0.tar.xz                 10082771b1a8f659c60b3d9b70456a4b59948a75b3cade2dfa33b8b05e549bb1  MIT                  https://xorg.freedesktop.org/archive/individual/driver/xf86-video-vesa-2.6.0.tar.xz
+# 0.11.4 (downloaded 2026-11-26): Wayland client libraries (for Flutter/SDL2/Qt6/Electron AppImages such as LocalSend;
+# desktop stays X11), GSettings Desktop Schemas, and minimal GVfs (ftp/ftps/sftp/trash for PCManFM) in stage 2.
+wayland         1.26.0        wayland-1.26.0.tar.xz                        64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3  MIT                  https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz
+gsettings-desktop-schemas 50.1 gsettings-desktop-schemas-50.1.tar.xz       0a2aa25082672585d16fcdab61c7b0e33f035fb87476505c794f29565afa485b  LGPL-2.1-or-later    https://download.gnome.org/sources/gsettings-desktop-schemas/50/gsettings-desktop-schemas-50.1.tar.xz
+gvfs            1.62.0        gvfs-1.62.0.tar.xz                           dd8e6c255fd3bed5eeb190b59027c88b38e63c1be0932ddce9cfeb48f3c43d0f  LGPL-2.0-or-later    https://download.gnome.org/sources/gvfs/1.62/gvfs-1.62.0.tar.xz
+# 0.11.8 (downloaded 2026-11-29; PulseAudio's sha256 matches its published .sha256sum): the sound stack in stage 2
+# (docs/audio-stack-plan.md): ALSA 1.2.16 (library, UCM profiles, utilities) and PulseAudio 17.0 (replaces 13.0).
+alsa-lib        1.2.16.1      alsa-lib-1.2.16.1.tar.bz2                    f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e  LGPL-2.1-or-later    https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2
+alsa-ucm-conf   1.2.16.1      alsa-ucm-conf-1.2.16.1.tar.bz2               cf3d1c07e089a83c4ece2c20f05dd6a8aab7fcd108768c38811386880575492b  BSD-3-Clause         https://www.alsa-project.org/files/pub/lib/alsa-ucm-conf-1.2.16.1.tar.bz2
+alsa-utils      1.2.16        alsa-utils-1.2.16.tar.bz2                    092399d5e8749a1d5e188e393157521cec4b75693b60ebb79bbce728cff2232c  GPL-2.0-or-later     https://www.alsa-project.org/files/pub/utils/alsa-utils-1.2.16.tar.bz2
+pulseaudio      17.0          pulseaudio-17.0.tar.xz                       053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5  LGPL-2.1-or-later    https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz
+# 0.12.0 (downloaded 2026-11-29; Unbound's sha256 matches its published .sha256; hostapd's signature not checked):
+# Unbound for Private DNS (docs/network-plan.md); hostapd only for the lab's enterprise Wi-Fi test (never in the image).
+unbound         1.26.2        unbound-1.26.2.tar.gz                        d8ee7aa6bbb3ff1be7d9e57637d0d0ec2f18273a8efff1a0afe2c665858b96f7  BSD-3-Clause         https://nlnetlabs.nl/downloads/unbound/unbound-1.26.2.tar.gz
+hostapd         2.12          hostapd-2.12.tar.gz                          f43502561c28ba47ab77e18e1a973d07361c68cc8b14178e619bd5796b70eabd  BSD-3-Clause         https://w1.fi/releases/hostapd-2.12.tar.gz
+
+# 0.13.1 stage 1 (downloaded 2026-11-30; docs/android-plan.md §10.2): seatd + Cage with its private wlroots stack.
+# Signatures checked: wlroots, Cage, libdisplay-info (Simon Ser, 34FF9526CFEF0E97A340E2E40FDE7BE0E88F5E48),
+# wayland-protocols (Daniel Stone, A66D805F7C9329B4C5D82767CCC4F07FAC641EFF), libevdev (Peter Hutterer,
+# 3C2C43D9447D5938EF4551EBE23B7E70B467F0BF), bison (Akim Demaille, 7DF84374B1EE1F9764BBE25D0DDCAA3278D5264E).
+# No signature published: seatd (sourcehut tag archive), hwdata, libxkbcommon (GitHub tag archives), libinput (GitLab
+# tag archive): sha256 of the download. libevdev (the system's 1.9.0 is too old for libinput 1.32) and bison
+# (the system's 3.5 is too old for libxkbcommon 1.13) were added to the plan's list; bison, wayland-protocols and
+# hwdata are build-time only.
+seatd           0.9.3         seatd-0.9.3.tar.gz                           302564d54d8e28191fadfd734f2675ecb0c9e0615a58011b89ef15dfa4dbaa96  MIT                  https://git.sr.ht/~kennylevinsen/seatd/archive/0.9.3.tar.gz
+cage            3.8.2         bison-3.8.2.tar.xz                           9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2  GPL-3.0-or-later     https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz
+cage            1.50          wayland-protocols-1.50.tar.xz                4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5  MIT                  https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz
+cage            0.413         hwdata-0.413.tar.gz                          5a71ab7a48c668ef912fcfdbec046949087019f8dd7fb967445d36fbeb778350  GPL-2.0-or-later     https://github.com/vcrhonek/hwdata/archive/refs/tags/v0.413.tar.gz
+cage            1.13.7        libevdev-1.13.7.tar.xz                       0caf824971108f15bb2ad356433bae198d7d3bf1e82d43f63626e069e060bfa6  MIT                  https://www.freedesktop.org/software/libevdev/libevdev-1.13.7.tar.xz
+cage            1.13.2        libxkbcommon-1.13.2.tar.gz                   acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528  MIT                  https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.2.tar.gz
+cage            1.32.0        libinput-1.32.0.tar.gz                       7dd6c1ca964c86eb6810ccd6639cda634e68bdca43bf3afec39e94e942fac8d4  MIT                  https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.32.0/libinput-1.32.0.tar.gz
+cage            0.3.0         libdisplay-info-0.3.0.tar.xz                 6ae77cd937f9cf7d1321d35c116062c4911e8447010a6a713ac4286f7a9d5987  MIT                  https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/0.3.0/downloads/libdisplay-info-0.3.0.tar.xz
+cage            0.20.2        wlroots-0.20.2.tar.gz                        80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733  MIT                  https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz
+cage            0.3.1         cage-0.3.1.tar.gz                            edafc173b6f56a3e1564933e272a54aaa9fe158d330e6a415d57b44ab880fe2b  MIT                  https://github.com/cage-kiosk/cage/releases/download/v0.3.1/cage-0.3.1.tar.gz
+# 0.13.1 stage 2 (downloaded 2026-11-30; docs/android-plan.md §10.2): LXC + Waydroid with its gbinder stack and Python
+# modules. Signature checked: LXC (Stephane Graber, 602F567663E593BCBD14F338C638974D64792D67). Published sha256 matched:
+# PyGObject (download.gnome.org .sha256sum, = PyPI), dbus-python (PyPI; dbus.freedesktop.org has no 1.5.1 tarball,
+# 404). No signature published: Waydroid, libglibutil, libgbinder, gbinder-python (GitHub tag archives): sha256 of
+# the download. Added to the plan's list: Cython 3.3.1 (pure-Python wheel, PyPI sha256; build time only: 017 has no
+# Cython and gbinder-python is a .pyx), libseccomp 2.6.2 (signature checked: Tom Hromatka, 47A68FCE37C7D7024FD65E11356CE62C2B524099;
+# = its published SHA256SUM; static, inside LXC only: our LXC refused Waydroid's seccomp profile without it, and the
+# profile keeps Android from setting the clock, loading modules, using keyrings). Cython 3.3.2 (2026-11-25) skipped as too fresh. All go into /Programs/LXC/7.0.0 and
+# /Programs/Waydroid/1.6.3 (not linked into /System/Index); the Android image is not here (downloaded at first start).
+lxc             2.6.2         libseccomp-2.6.2.tar.gz                      6b845d352c6d7887d8d134c43d86850d40f5dcee11ad1675c18197ae4d869d42  LGPL-2.1-only        https://github.com/seccomp/libseccomp/releases/download/v2.6.2/libseccomp-2.6.2.tar.gz
+lxc             7.0.0         lxc-7.0.0.tar.gz                             ba0c860626efbac6683f351dd718edb062065e919716d787b89e3d547c5d9493  LGPL-2.1-or-later    https://linuxcontainers.org/downloads/lxc/lxc-7.0.0.tar.gz
+waydroid        1.0.83        libglibutil-1.0.83.tar.gz                    c9f8fda41c7b5eacd30d261b90e2993e4e0179b473444cc647d0730d2d2fa723  BSD-3-Clause         https://github.com/sailfishos/libglibutil/archive/refs/tags/1.0.83.tar.gz
+waydroid        1.1.56        libgbinder-1.1.56.tar.gz                     2e6f95954cd507c9308ad607c41f7321098a58607700e505a7ac076a1658bcba  BSD-3-Clause         https://github.com/mer-hybris/libgbinder/archive/refs/tags/1.1.56.tar.gz
+waydroid        3.3.1         cython-3.3.1-py3-none-any.whl                61abc7feedd20dac6c4ff7ab3a30e17136a067b242ab9253e2b4a6d9a72c2b61  Apache-2.0           https://files.pythonhosted.org/packages/9d/55/088578d75bc8dbcbc535af04b1d596ff227ca756dd74f9d3c1c526f955d0/cython-3.3.1-py3-none-any.whl
+waydroid        1.3.1         gbinder-python-1.3.1.tar.gz                  27837fad61b741968a552d0b884e3d534b3b3cd1c92423018933972bc3aa9353  GPL-3.0-or-later     https://github.com/waydroid/gbinder-python/archive/refs/tags/1.3.1.tar.gz
+waydroid        1.5.1         dbus-python-1.5.1.tar.gz                     57423cf87d09b7d084f420b55b737fe654c33339b06df77945620d97795c6ac4  MIT                  https://files.pythonhosted.org/packages/f3/cc/23f24bc7cbfec3a0ab508b7e11bc98837d77a91445d5f666a8545353a147/dbus_python-1.5.1.tar.gz
+waydroid        3.58.1        pygobject-3.58.1.tar.gz                      4c80598ade17fbaa7798e01a25d0bf29ce109740786026a074c5c62bb3e79d23  LGPL-2.1-or-later    https://download.gnome.org/sources/pygobject/3.58/pygobject-3.58.1.tar.gz
+waydroid        1.6.3         waydroid-1.6.3.tar.gz                        f138a287eb8b0be7be7f7060971446490138bc2c8315665c8aa9c2c85576d8a5  GPL-3.0-or-later     https://github.com/waydroid/waydroid/archive/refs/tags/1.6.3.tar.gz
+# 0.13.3 step 2: Liberation fonts, Intel's VA-API driver (iHD) + GmmLib, and Polkit with Elogind (session tracking
+# only), Duktape (its JavaScript engine), Jinja2 (a build-time helper of elogind's meson; build root only) and the
+# polkit-gnome authentication agent. Downloaded 2026-12-06 from the URLs below.
+liberation-fonts 2.1.5       liberation-fonts-ttf-2.1.5.tar.gz            7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0  OFL-1.1              https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz
+gmmlib          22.10.2       intel-gmmlib-22.10.2.tar.gz                  94d0038ef92bb65b86d08f004197c56f8d81f82f9ac7a25c202a88afd653a30b  MIT                  https://github.com/intel/gmmlib/archive/refs/tags/intel-gmmlib-22.10.2.tar.gz
+intel-media-driver 26.3.5     intel-media-26.3.5.tar.gz                    76f41c06cefc91d57e0b7d366b7a91b8420ec77939326491795f9fb26afca7e7  MIT-AND-BSD-3-Clause https://github.com/intel/media-driver/archive/refs/tags/intel-media-26.3.5.tar.gz
+duktape         2.7.0         duktape-2.7.0.tar.xz                         90f8d2fa8b5567c6899830ddef2c03f3c27960b11aca222fa17aa7ac613c2890  MIT                  https://github.com/svaarala/duktape/releases/download/v2.7.0/duktape-2.7.0.tar.xz
+elogind         3.1.6         jinja2-3.1.6-py3-none-any.whl                85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67  BSD-3-Clause         https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl
+elogind         255.27        elogind-255.27.tar.gz                        1ef0dffaad77e8d8ded047895fc5e60b7ab5cf7137d356cebd821cc5a0d566c9  LGPL-2.1-or-later    https://github.com/elogind/elogind/archive/refs/tags/v255.27.tar.gz
+polkit          128           polkit-128.tar.gz                            6edb06bf1448e49e428f9597a97af6a05d62146dd0b58f86eeaebcee3f5ecfaa  LGPL-2.0-or-later    https://github.com/polkit-org/polkit/archive/refs/tags/128.tar.gz
+polkit-gnome    0.105         polkit-gnome-0.105.tar.xz                    1784494963b8bf9a00eedc6cd3a2868fb123b8a5e516e66c5eda48df17ab9369  LGPL-2.0-or-later    https://download.gnome.org/sources/polkit-gnome/0.105/polkit-gnome-0.105.tar.xz

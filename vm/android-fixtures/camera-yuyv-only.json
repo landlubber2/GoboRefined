@@ -1,0 +1,3 @@
+{
+  "/dev/video0": {"driver": "uvcvideo", "card": "Old USB Camera", "caps": 69206017, "formats": ["YUYV"]}
+}

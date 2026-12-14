@@ -1,0 +1,27 @@
+#!/bin/sh
+# gobo-cage-test start [sw|gpu] | stop | status: the Android stage-1 test (Cage alone on screen 8).
+#   start   starts seatd if none runs, then Cage on virtual terminal 8 as the calling user with the test
+#           client, and switches there (sw: force software rendering; gpu: force the GPU renderer)
+#   stop    ends Cage (and the seatd it started) and switches back to the screen used before (7)
+#   status  what runs
+# The calling user: SUDO_USER when run through sudo, GOBO_CAGE_USER when root runs it directly (lab tests),
+# else the user itself (then the root helper is run through sudo).
+set -u
+HERE=$(dirname "$(readlink -f "$0")")
+H=$HERE/gobo-cage-helper
+if [ "$(id -u)" = 0 ]
+then user=${SUDO_USER:-${GOBO_CAGE_USER:-}}; run() { "$H" "$@"; }
+else user=$(id -un); run() { sudo -- "$H" "$@"; }
+fi
+case "${1:-}" in
+   start)
+      [ $# -le 2 ] || { echo "usage: gobo-cage-test start [sw|gpu]" >&2; exit 2; }
+      [ -n "$user" ] && [ "$user" != root ] || { echo "gobo-cage-test: run it with sudo from your own account (not as root)" >&2; exit 2; }
+      run seatd-start "$user" && run cage-start "$user" ${2:+"$2"} ;;
+   stop)
+      [ $# -eq 1 ] || { echo "usage: gobo-cage-test stop" >&2; exit 2; }
+      run cage-stop; run seatd-stop ;;
+   status)
+      run status ;;
+   *) echo "usage: gobo-cage-test start [sw|gpu] | stop | status" >&2; exit 2 ;;
+esac

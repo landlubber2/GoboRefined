@@ -1,0 +1,12 @@
+# ThinkPad (owner, 2026-11-30, docs/android-plan.md §10.5): Intel Tiger Lake Xe drives the screen as card1;
+# the NVIDIA 3D controller is card0; the simple-framebuffer by-path link names the Intel address but is
+# stale and points at card0.
+# gpu <pci address> <driver> <card> <render node> <boot_vga 1|0|-> <connectors name:status,... or ->
+gpu 0000:00:02.0 i915 card1 renderD128 1 eDP-1:connected,DP-1:disconnected,HDMI-A-1:disconnected
+gpu 0000:01:00.0 nouveau card0 renderD129 0 -
+bypath pci-0000:00:02.0-card card1
+bypath pci-0000:00:02.0-render renderD128
+bypath pci-0000:01:00.0-card card0
+bypath pci-0000:01:00.0-render renderD129
+bypath pci-0000:00:02.0-platform-simple-framebuffer.0-card card0
+expect card=/dev/dri/card1 render=/dev/dri/renderD128 driver=i915 pci=0000:00:02.0 mode=hw reason=boot_vga

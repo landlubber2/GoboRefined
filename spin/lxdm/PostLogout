@@ -12,4 +12,8 @@ pkill -u "$USER" -x devmon
 pkill -u "$USER" -f "[g]obo-settings/bt-agent.lua"
 # Sound card watcher (0.8.5, from ~/.xinitrc): its "pactl subscribe" would keep PulseAudio running
 pkill -u "$USER" -f "[g]obo-settings/sound-profile.lua"
+# 0.13.1 stage 4c: Android started from this session is stopped with it (when the desktop's power menu did not
+# stop it first, e.g. after Win+Shift+Q or a crash of the desktop)
+android=/Programs/GoboSpin/Current/share/gobo-android/bin/gobo-android
+[ -x "$android" ] && "$android" session-end "$USER" > /dev/null 2>&1
 exit 0

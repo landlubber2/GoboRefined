@@ -1,0 +1,633 @@
+#!/bin/bash
+# gobo-cage-helper: the root part of the Android stage-1 test (Cage alone on screen 8). Run as root only
+# (the kit runs it through sudo). Commands, nothing else:
+#   seatd-start <user>          start seatd for <user> (socket owned by <user>), unless one already runs
+#   seatd-stop                  stop the seatd this helper started (never one started by someone else)
+#   cage-start <user> [sw|gpu] [hello|android] [output=NAME|auto] [nomod]
+#                               start Cage on virtual terminal 8 as <user> with the test client (hello) or
+#                               Android's full screen (android, stage 2: bin/gobo-android-ui)
+#                               (sw: force software rendering; gpu: use the GPU even when detection says sw)
+#                               kit 2.1: Cage uses ONE monitor (spin/patches/cage-0.3.1-gobo-one-output.patch):
+#                               output=NAME (a connector of the card, e.g. eDP-1, DP-3; X's HDMI-1 = HDMI-A-1),
+#                               else the built-in panel, else the first connected (output=auto, the default);
+#                               nomod: no buffer modifiers (WLR_DRM_NO_MODIFIERS=1) and no Intel CCS compression
+#                               (INTEL_DEBUG=noccs) for Cage
+#   cage-window-start <user> sw|gpu <x,y,w,h|output name> [nomod]
+#                               (stage 2) Cage with Android as a borderless window inside <user>'s X desktop
+#                               (wlroots' X11 backend): at x,y with size w x h, or filling that output (its work
+#                               area: the desktop's taskbar there stays visible, Awesome keeps it above all windows)
+#   outputs [NAME]              (kit 2.1) the card's monitor connectors and their state; with NAME: the connector
+#                               that name means (prints it), or an error listing the connectors
+#   x-output <user> NAME        (kit 2.1) make sure the user's X desktop shows monitor NAME (as xrandr names it):
+#                               a connected monitor without a picture is turned on right of the main one (and
+#                               disconnected monitors that still hold an area are turned off); an unknown or
+#                               disconnected NAME is an error listing the connected monitors
+#   cage-stop                   stop Cage, kill what is left of the test client, back to the screen used before
+#   to-desktop [window]         (0.13.1 stage 4c) back from screen 8 to the desktop's screen (the one in front before
+#                               Cage started, else 7); with "window": then the Desktops window opens in the desktop
+#                               of the user who runs Cage (gobo-android-keys: Win+Shift+Tab on screen 8)
+#   note-show paused | note-hide (0.13.1 stage 4c) the still "Android paused" picture over Android inside the running
+#                               Cage (gobo-android-note, as the user who runs Cage), or end it
+#   status                      print key=value lines (seatd, cage, vt, gpu)
+#   gpu                         print the GPU detection (gobo-android-gpu)
+# The kit folder is the one this file is in (../); every program run as root from it must belong to
+# root and be writable only by root. State: /run/gobo-cage-test (root, 0755); the user's part
+# /run/gobo-cage-test/user (the user, 0700: Cage's log, pid and Wayland runtime folder).
+set -u
+PATH=/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+umask 022
+die() { echo "gobo-cage-helper: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "must run as root"
+
+SELF=$(readlink -f "$0") || die "cannot find myself"
+KIT=$(dirname "$(dirname "$SELF")")
+VAR=$KIT/var IMAGES=$KIT/images
+# 0.13.1 stage 4b: the system copy (/Programs/GoboSpin/.../share/gobo-android) keeps Android's data and
+# images on the data partition (etc/layout: /Data/Variable/lib/waydroid), so they survive A/B updates
+[ -f "$KIT/etc/layout" ] && [ ! -L "$KIT/etc/layout" ] && . "$KIT/etc/layout"
+CAGE=$KIT/cage
+STATE=/run/gobo-cage-test
+VT=8
+SEATD_SOCK=/run/seatd.sock
+
+# trusted <file>...: owned by root, not writable by group or others (also every folder above it)
+trusted() {
+   local f d
+   for f in "$@"
+   do
+      [ -e "$f" ] || die "missing $f"
+      d=$f
+      while [ "$d" != / ] && [ -n "$d" ]
+      do
+         [ "$(stat -L -c %u "$d")" = 0 ] || die "$d is not owned by root (unpack the kit with sudo)"
+         case "$(stat -L -c %A "$d")" in ?????w????|????????w?) die "$d is writable by others than root" ;; esac
+         d=$(dirname "$d")
+      done
+   done
+}
+trusted "$SELF" "$KIT/bin/gobo-android-gpu" "$KIT/bin/gobo-cage-run" "$CAGE/bin/seatd" "$CAGE/bin/cage" "$CAGE/bin/gobo-cage-hello"
+ANDROID_UI=$KIT/bin/gobo-android-ui          # stage 2 (checked when it is used)
+ANDROID_BUS=/run/gobo-android/system_bus_socket
+
+# user_ok <name>: a plain account name of an existing non-root user; sets U_NAME U_UID U_GID U_HOME
+user_ok() {
+   local n=$1 line
+   [[ "$n" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "bad user name"
+   line=$(getent passwd "$n") || die "no such user: $n"
+   U_UID=$(echo "$line" | cut -d: -f3)
+   U_GID=$(echo "$line" | cut -d: -f4)
+   U_HOME=$(echo "$line" | cut -d: -f6)
+   U_NAME=$n
+   [[ "$U_UID" =~ ^[0-9]+$ ]] && [ "$U_UID" -ne 0 ] || die "refusing user $n (root or bad uid)"
+}
+
+# card_path: the card gobo-android-gpu chose (CARD), its sysfs name (CARD_NAME, e.g. card1)
+card_path() {
+   local gpu
+   gpu=$("$KIT/bin/gobo-android-gpu") || die "no graphics card found: $gpu"
+   CARD=$(echo "$gpu" | sed -n 's/^card=//p')
+   [[ "$CARD" =~ ^/dev/dri/card[0-9]+$ ]] && [ -c "$CARD" ] || die "bad card '$CARD'"
+   CARD_NAME=${CARD#/dev/dri/}
+}
+# connectors: "NAME status" for every connector of CARD_NAME
+connectors() {
+   local c
+   for c in /sys/class/drm/$CARD_NAME-*
+   do [ -f "$c/status" ] && echo "${c#/sys/class/drm/$CARD_NAME-} $(cat "$c/status" 2> /dev/null)"
+   done
+   return 0
+}
+# drm_output <name>: the connector name meant (X's HDMI-1 is the kernel's HDMI-A-1, DVI-1 is DVI-I-1); dies
+# with the list of connectors when there is none of that name
+drm_output() {
+   local n=$1 try
+   [[ "$n" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "bad monitor name"
+   for try in "$n" "$(echo "$n" | sed -n 's/^HDMI-\([0-9][0-9]*\)$/HDMI-A-\1/p')" "$(echo "$n" | sed -n 's/^DVI-\([0-9][0-9]*\)$/DVI-I-\1/p')"
+   do
+      [ -n "$try" ] && [ -f "/sys/class/drm/$CARD_NAME-$try/status" ] && { echo "$try"; return 0; }
+   done
+   echo "gobo-cage-helper: no monitor connector '$n' on $CARD_NAME. Its connectors:" >&2
+   connectors | sed 's/^/   /' >&2
+   exit 1
+}
+
+# alive_exe <pid file> <expected exe>: prints the pid if it runs that program
+alive_exe() {
+   local pid
+   [ -f "$1" ] && [ ! -L "$1" ] || return 1
+   pid=$(head -c 16 "$1" | tr -cd 0-9)
+   [ -n "$pid" ] && [ "$(readlink "/proc/$pid/exe" 2> /dev/null)" = "$2" ] || return 1
+   echo "$pid"
+}
+
+state_dir() {
+   if [ -L $STATE ] || { [ -e $STATE ] && [ ! -d $STATE ]; }; then die "$STATE is not a plain folder"; fi
+   mkdir -p $STATE
+   chown root:root $STATE && chmod 755 $STATE
+   [ "$(stat -c %u $STATE)" = 0 ] || die "$STATE is not root's"
+}
+
+active_vt() { local t; t=$(cat /sys/class/tty/tty0/active 2> /dev/null); echo "${t#tty}"; }
+
+seatd_running_other() {   # a seatd we did not start
+   local p
+   for p in $(pgrep -x seatd 2> /dev/null)
+   do [ "$(readlink /proc/$p/exe)" != "$CAGE/bin/seatd" ] && return 0
+   done
+   return 1
+}
+
+seatd_start() {
+   user_ok "$1"
+   state_dir
+   if alive_exe $STATE/seatd.pid "$CAGE/bin/seatd" > /dev/null; then echo "seatd: already running (kit)"; return 0; fi
+   if seatd_running_other && [ -S $SEATD_SOCK ]
+   then echo "seatd: another seatd runs already; using it"; return 0
+   fi
+   [ ! -e $SEATD_SOCK ] || rm -f $SEATD_SOCK
+   # -u: the socket belongs to the user (no group change on the system)
+   setsid "$CAGE/bin/seatd" -u "$1" -l info > $STATE/seatd.log 2>&1 < /dev/null &
+   echo $! > $STATE/seatd.pid
+   local i
+   for i in $(seq 1 50)
+   do
+      [ -S $SEATD_SOCK ] && { echo "seatd: started (pid $(cat $STATE/seatd.pid), socket $SEATD_SOCK)"; return 0; }
+      alive_exe $STATE/seatd.pid "$CAGE/bin/seatd" > /dev/null || break
+      sleep 0.1
+   done
+   tail -n 5 $STATE/seatd.log >&2
+   die "seatd did not start"
+}
+
+seatd_stop() {
+   local pid i
+   if pid=$(alive_exe $STATE/seatd.pid "$CAGE/bin/seatd")
+   then
+      kill -TERM "$pid"
+      for i in $(seq 1 30); do [ -d /proc/$pid ] || break; sleep 0.1; done
+      [ -d /proc/$pid ] && kill -KILL "$pid"
+      echo "seatd: stopped"
+   else
+      echo "seatd: not started by the kit"
+   fi
+   rm -f $STATE/seatd.pid
+}
+
+# the X keyboard layout the user has now (so Polish stays Polish on screen 8)
+xkb_layout() {
+   local pid disp xauth q layout variant options
+   for pid in $(pgrep -u "$U_UID" -x awesome 2> /dev/null)
+   do
+      disp=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^DISPLAY=//p' | head -n 1)
+      xauth=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^XAUTHORITY=//p' | head -n 1)
+      [[ "$disp" =~ ^:[0-9]+(\.[0-9]+)?$ ]] || continue
+      q=$(as_user env DISPLAY="$disp" XAUTHORITY="${xauth:-$U_HOME/.Xauthority}" setxkbmap -query 2> /dev/null) || continue
+      layout=$(echo "$q" | sed -n 's/^layout: *//p'); variant=$(echo "$q" | sed -n 's/^variant: *//p')
+      options=$(echo "$q" | sed -n 's/^options: *//p')
+      break
+   done
+   [ -n "${layout:-}" ] || layout=$(sed -n 's/.*"XkbLayout" *"\([^"]*\)".*/\1/p' /System/Settings/X11/xorg.conf.d/00-keyboard.conf 2> /dev/null | head -n 1)
+   [[ "${layout:-}" =~ ^[a-z0-9_,()-]{1,64}$ ]] || layout=us
+   [[ "${variant:-}" =~ ^[a-z0-9_,()-]{0,64}$ ]] || variant=
+   [[ "${options:-}" =~ ^[a-z0-9_,:()-]{0,128}$ ]] || options=
+   XKB_LAYOUT=$layout XKB_VARIANT=${variant:-} XKB_OPTIONS=${options:-}
+}
+
+# as_user <command...>: run as the user (U_NAME), with the user's groups (util-linux runuser; GoboLinux 017 has
+# no setpriv)
+command -v runuser > /dev/null || die "runuser (util-linux) is missing"
+as_user() { runuser -u "$U_NAME" -- "$@"; }
+
+# android_env: the extra environment of Android's session (stage 2), into the array ANDROID_ENV (NAME=value)
+android_env() {
+   local data pulse d pid
+   trusted "$ANDROID_UI"
+   [ -S "$ANDROID_BUS" ] || die "Android's container service is not running (no $ANDROID_BUS)"
+   # Android's data and the app menu files Waydroid writes stay inside the kit (not in the user's home)
+   [ -d "$VAR" ] && [ ! -L "$VAR" ] || die "$VAR is missing"
+   [ -d "$VAR/user" ] || { mkdir -m 755 "$VAR/user" && chown root:root "$VAR/user"; } || die "cannot make $VAR/user"
+   data=$VAR/user/$U_NAME
+   if [ ! -d "$data" ] || [ -L "$data" ]; then rm -f "$data"; mkdir -m 700 "$data" && chown "$U_UID:$U_GID" "$data" || die "cannot make $data"; fi
+   [ "$(stat -c %u "$data")" = "$U_UID" ] || die "$data does not belong to $U_NAME"
+   # the user's PulseAudio (Android's sound goes there)
+   pulse=
+   for pid in $(pgrep -u "$U_UID" -x pulseaudio 2> /dev/null) $(pgrep -u "$U_UID" -x awesome 2> /dev/null)
+   do
+      for d in "$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^PULSE_RUNTIME_PATH=//p' | head -n 1)" \
+               "$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^XDG_RUNTIME_DIR=//p' | head -n 1)/pulse"
+      do [ -S "$d/native" ] && [ "$(stat -c %u "$d/native")" = "$U_UID" ] && { pulse=$d; break 2; }
+      done
+   done
+   if [ -z "$pulse" ]
+   then
+      for d in "$U_HOME"/.config/pulse/*-runtime
+      do d=$(readlink -f "$d") || continue
+         [ -S "$d/native" ] && [ "$(stat -c %u "$d/native")" = "$U_UID" ] && { pulse=$d; break; }
+      done
+   fi
+   [[ "$pulse" =~ ^/[A-Za-z0-9_./-]+$ ]] || pulse=
+   ANDROID_ENV=(GOBO_ANDROID_KIT="$KIT" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$ANDROID_BUS" XDG_DATA_HOME="$data"
+                PULSE_RUNTIME_PATH="${pulse:-$udir/xdg/pulse}")
+   echo "android: data $data, sound ${pulse:-none found}"
+}
+
+# fresh_udir [1]: the user's folder for Cage, made fresh; with 1 (Android moves to this Cage) its xdg folder stays
+# (Android's container has it bound as its Wayland folder) and only the old Wayland socket in it goes
+fresh_udir() {
+   if [ -n "${1:-}" ] && [ -d "$udir/xdg" ] && [ ! -L "$udir" ] && [ ! -L "$udir/xdg" ] && [ "$(stat -c %u "$udir/xdg")" = "$U_UID" ]
+   then
+      find "$udir" -mindepth 1 -maxdepth 1 ! -name xdg -exec rm -rf --one-file-system {} +
+      rm -f "$udir/xdg/wayland-0" "$udir/xdg/wayland-0.lock"
+   else
+      rm -rf --one-file-system "$udir"
+      mkdir -m 700 "$udir" "$udir/xdg" && chown "$U_UID:$U_GID" "$udir" "$udir/xdg" || die "cannot make $udir"
+   fi
+}
+
+cage_start() {
+   local user=$1 force=${2:-} client=${3:-hello} gpu card mode renderer font udir pid i opt output=auto nomod= move=
+   local -a ANDROID_ENV=() NOMOD_ENV=()
+   user_ok "$user"
+   case "$force" in ''|sw|gpu) ;; *) die "cage-start: the third argument is sw or gpu" ;; esac
+   case "$client" in hello|android) ;; *) die "cage-start: the client is hello or android" ;; esac
+   shift $(( $# < 3 ? $# : 3 ))
+   for opt in "$@"
+   do
+      case "$opt" in
+         output=*) output=${opt#output=}; [ -n "$output" ] || die "cage-start: output= needs a name" ;;
+         nomod)    nomod=1 ;;
+         move)     move=1 ;;   # 0.13.1: Android moves here (keep the Wayland folder, no new session)
+         *) die "cage-start: unknown option '$opt' (output=NAME, nomod, move)" ;;
+      esac
+   done
+   state_dir
+   if alive_exe $STATE/user/cage.pid "$CAGE/bin/cage" > /dev/null; then echo "cage: already running"; return 0; fi
+   alive_exe $STATE/seatd.pid "$CAGE/bin/seatd" > /dev/null || [ -S $SEATD_SOCK ] || die "seatd is not running (seatd-start first)"
+   gpu=$("$KIT/bin/gobo-android-gpu") || die "no graphics card found: $gpu"
+   card=$(echo "$gpu" | sed -n 's/^card=//p'); mode=$(echo "$gpu" | sed -n 's/^mode=//p')
+   [[ "$card" =~ ^/dev/dri/card[0-9]+$ ]] && [ -c "$card" ] || die "bad card '$card'"
+   CARD=$card CARD_NAME=${card#/dev/dri/}
+   if [ "$output" != auto ]
+   then
+      output=$(drm_output "$output") || exit 1
+      [ "$(cat "/sys/class/drm/$CARD_NAME-$output/status" 2> /dev/null)" = connected ] ||
+         echo "cage: monitor $output is not connected now; Android uses the built-in (or first) monitor until it is"
+   fi
+   [ -n "$nomod" ] && NOMOD_ENV=(WLR_DRM_NO_MODIFIERS=1 INTEL_DEBUG=noccs)
+   renderer=gles2
+   [ "$mode" = sw ] && renderer=pixman
+   [ "$force" = sw ] && renderer=pixman
+   [ "$force" = gpu ] && renderer=gles2
+   xkb_layout
+   font=
+   for f in "$(as_user fc-match -f '%{file}' 'DejaVu Sans' 2> /dev/null)" "$(as_user fc-match -f '%{file}' sans 2> /dev/null)"
+   do case "$f" in /*.ttf|/*.otf|/*.TTF|/*.OTF) [ -f "$f" ] && { font=$f; break; } ;; esac
+   done
+   # the user's own folder (log, pid, Wayland runtime dir); made fresh each start
+   udir=$STATE/user
+   fresh_udir "$move"
+   [ "$client" = android ] && android_env
+   # libudev on GoboLinux (/dev is a link) hears no hot-plug events without this preload (as for Xorg)
+   preload=
+   [ -f /System/Index/lib/gobo-udev-dev.so ] && preload=/System/Index/lib/gobo-udev-dev.so
+   active_vt > $STATE/prev-vt
+   echo "$card $renderer $mode output=$output${nomod:+ nomod}" > $STATE/gpu
+   # openvt: a fresh VT 8, switched to first (seatd gives Cage the VT that is active when Cage opens the seat)
+   # 0.13.1: -f when Android moves here: its session (started by an earlier Cage on this VT) still holds tty 8 open
+   openvt -c $VT -s ${move:+-f} -- runuser -u "$user" -- \
+      env -i HOME="$U_HOME" USER="$user" LOGNAME="$user" PATH=/System/Index/bin:/bin:/usr/bin \
+         XDG_RUNTIME_DIR="$udir/xdg" WLR_DRM_DEVICES="$card" WLR_RENDERER="$renderer" LIBSEAT_BACKEND=seatd \
+         LIBINPUT_QUIRKS_DIR="$CAGE/share/libinput" XKB_DEFAULT_LAYOUT="$XKB_LAYOUT" XKB_DEFAULT_VARIANT="$XKB_VARIANT" \
+         XKB_DEFAULT_OPTIONS="$XKB_OPTIONS" GOBO_HELLO_FONT="$font" GOBO_CAGE_DIR="$udir" LD_PRELOAD="$preload" \
+         GOBO_CAGE_OUTPUT="$output" "${NOMOD_ENV[@]}" "${ANDROID_ENV[@]}" "$KIT/bin/gobo-cage-run" "$CAGE" "$VT" "$( [ -n "$move" ] && echo keep || echo "$client")" ||
+      die "openvt failed (is virtual terminal $VT in use?)"
+   for i in $(seq 1 100)
+   do
+      pid=$(alive_exe "$udir/cage.pid" "$CAGE/bin/cage") && break
+      sleep 0.1
+   done
+   [ -n "${pid:-}" ] || { [ -L "$udir/cage.log" ] || tail -n 20 "$udir/cage.log" 2> /dev/null >&2; die "Cage did not start (log: $udir/cage.log)"; }
+   [ "$(stat -c %u /proc/$pid)" = "$U_UID" ] || die "Cage does not run as $user"
+   echo "cage: started on VT $VT (pid $pid, $card, renderer $renderer, keyboard $XKB_LAYOUT${XKB_VARIANT:+ ($XKB_VARIANT)}, client $client, monitor $output${nomod:+, no modifiers})"
+}
+
+# stage 2: Cage with Android as a window inside the user's X desktop (wlroots' X11 backend; no VT, no seatd)
+x_session() {   # sets X_DISPLAY X_AUTH from the user's Awesome
+   local pid
+   X_DISPLAY= X_AUTH=
+   for pid in $(pgrep -u "$U_UID" -x awesome 2> /dev/null)
+   do
+      X_DISPLAY=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^DISPLAY=//p' | head -n 1)
+      X_AUTH=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^XAUTHORITY=//p' | head -n 1)
+      [[ "$X_DISPLAY" =~ ^:[0-9]+(\.[0-9]+)?$ ]] && break
+      X_DISPLAY=
+   done
+   [ -n "$X_DISPLAY" ] || die "no X desktop of $U_NAME found (log in first)"
+   [[ "${X_AUTH:-}" =~ ^/[A-Za-z0-9_./-]+$ ]] || X_AUTH=$U_HOME/.Xauthority
+}
+# xrandr_list: one line per output of the user's X desktop: "NAME connected|disconnected primary|- WxH+X+Y|-"
+xrandr_list() {
+   as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" xrandr --query 2> /dev/null |
+      awk '$2 == "connected" || $2 == "disconnected" {
+              p = "-"; g = "-"
+              for (i = 3; i <= NF && i <= 5; i++) { if ($i == "primary") p = "primary"; else if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/) g = $i }
+              print $1, $2, p, g }'
+}
+# awesome_screens: the outputs Awesome has a screen for (space separated)
+awesome_screens() {
+   as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" DBUS_SESSION_BUS_ADDRESS= awesome-client \
+      "local n = {}; for s in screen do for o in pairs(s.outputs or {}) do n[#n + 1] = o end end; return 'screens ' .. table.concat(n, ' ')" 2>&1 |
+      sed -n 's/.*"screens \(.*\)".*/\1/p' | tail -n 1
+}
+# awesome_screen_geoms: the place and size of every Awesome screen as WxH+X+Y (space separated)
+awesome_screen_geoms() {
+   as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" DBUS_SESSION_BUS_ADDRESS= awesome-client \
+      "local n = {}; for s in screen do local g = s.geometry; n[#n + 1] = g.width .. 'x' .. g.height .. '+' .. g.x .. '+' .. g.y end; return 'geoms ' .. table.concat(n, ' ')" 2>&1 |
+      sed -n 's/.*"geoms \(.*\)".*/\1/p' | tail -n 1
+}
+# x_output <user> <name>: the user's X desktop shows monitor <name> (see the top of this file)
+x_output() {
+   local name=$1 list st geom main args i
+   [[ "$name" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "bad monitor name '$name'"
+   x_session
+   list=$(xrandr_list)
+   [ -n "$list" ] || die "xrandr shows no monitors on $X_DISPLAY"
+   st=$(echo "$list" | awk -v n="$name" '$1 == n { print $2 }')
+   if [ "$st" != connected ]
+   then
+      # kit 2.2: X may notice a monitor plugged in a moment ago only on a second look (ThinkPad, 2026-12-01)
+      sleep 2; list=$(xrandr_list)
+      st=$(echo "$list" | awk -v n="$name" '$1 == n { print $2 }')
+   fi
+   geom=$(echo "$list" | awk -v n="$name" '$1 == n { print $4 }')
+   if [ "$st" != connected ]
+   then
+      echo "gobo-cage-helper: monitor '$name' is ${st:-unknown} in the desktop. Connected monitors (xrandr):" >&2
+      echo "$list" | awk '$2 == "connected" { print "   " $1 ($4 == "-" ? " (connected, no picture)" : " " $4) }' >&2
+      exit 1
+   fi
+   if [ "$geom" = - ]
+   then
+      # the main monitor: the primary one with a picture, else the first one with a picture
+      main=$(echo "$list" | awk -v n="$name" '$1 != n && $2 == "connected" && $3 == "primary" && $4 != "-" { print $1; exit }')
+      [ -n "$main" ] || main=$(echo "$list" | awk -v n="$name" '$1 != n && $2 == "connected" && $4 != "-" { print $1; exit }')
+      args=(--output "$name" --auto)
+      if [ -n "$main" ]; then args+=(--right-of "$main"); echo "turning $name on, right of $main"
+      else echo "turning $name on"
+      fi
+      # a monitor that is gone but still holds an area of the desktop (X keeps it after an unplug)
+      for i in $(echo "$list" | awk '$2 == "disconnected" && $4 != "-" { print $1 }')
+      do
+         [[ "$i" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || continue
+         args+=(--output "$i" --off); echo "turning $i off (disconnected, still holding an empty area)"
+      done
+      as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" xrandr "${args[@]}" || die "xrandr ${args[*]} failed"
+      geom=$(xrandr_list | awk -v n="$name" '$1 == n { print $4 }')
+      [ -n "$geom" ] && [ "$geom" != - ] || die "xrandr did not turn $name on (expected a picture area, found none)"
+   fi
+   # Awesome makes a screen for it (at once, or a moment after xrandr changed the layout)
+   for i in $(seq 1 25)
+   do
+      case " $(awesome_screens) " in *" $name "*) echo "monitor $name: on ($geom)"; return 0 ;; esac
+      # kit 2.2: Awesome may keep the screen under the old monitor's name (DP-2 -> DP-3 after a replug):
+      # a desktop screen at exactly the same place and size is the same screen
+      case " $(awesome_screen_geoms) " in *" $geom "*) echo "monitor $name: on ($geom; the desktop still calls this screen by an older name)"; return 0 ;; esac
+      sleep 0.2
+   done
+   die "monitor $name is on ($geom) but the desktop has no screen for it (expected '$name', found: $(awesome_screens))"
+}
+
+cage_window_start() {
+   local user=$1 force=$2 where=$3 renderer udir pid i lua wid x y w h res last opt nomod= move=
+   local -a ANDROID_ENV=() NOMOD_ENV=()
+   user_ok "$user"
+   case "$force" in sw|gpu) ;; *) die "cage-window-start: the second argument is sw or gpu" ;; esac
+   shift 3
+   for opt in "$@"
+   do
+      case "$opt" in
+         nomod) nomod=1; NOMOD_ENV=(WLR_DRM_NO_MODIFIERS=1 INTEL_DEBUG=noccs) ;;
+         move)  move=1 ;;   # 0.13.1: Android moves here (keep the Wayland folder, no new session)
+         *) die "cage-window-start: unknown option '$opt' (nomod, move)" ;;
+      esac
+   done
+   if [[ "$where" =~ ^([0-9]{1,5}),([0-9]{1,5}),([0-9]{2,5}),([0-9]{2,5})$ ]]
+   then
+      x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]} w=${BASH_REMATCH[3]} h=${BASH_REMATCH[4]}
+      lua="c.size_hints_honor = false; c.fullscreen = false; c.floating = true; c.border_width = 0; require('awful').titlebar.hide(c, 'top'); c:geometry({ x = $x, y = $y, width = $w, height = $h })"
+   elif [[ "$where" =~ ^[A-Za-z0-9_-]{1,32}$ ]]
+   then
+      # kit 2.2: the monitor's place from xrandr, so a desktop screen still called by an older name (DP-2 after
+      # the monitor came back as DP-3) at the same place and size is used as well
+      x_session
+      g=$(xrandr_list | awk -v n="$where" '$1 == n { print $4 }')
+      gw=-1 gh=-1 gx=-1 gy=-1
+      if [[ "$g" =~ ^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$ ]]
+      then gw=${BASH_REMATCH[1]} gh=${BASH_REMATCH[2]} gx=${BASH_REMATCH[3]} gy=${BASH_REMATCH[4]}
+      fi
+      lua="local t; local n = {}; for s in screen do for o in pairs(s.outputs or {}) do n[#n + 1] = o end; if s.outputs and s.outputs['$where'] then t = s end end; if not t then for s in screen do local q = s.geometry; if q.x == $gx and q.y == $gy and q.width == $gw and q.height == $gh then t = s end end end; if not t then return 'nooutput ' .. table.concat(n, ' ') end; c.size_hints_honor = false; c.fullscreen = false; c.floating = true; c.border_width = 0; require('awful').titlebar.hide(c, 'top'); c:move_to_screen(t); c.sticky = true; c.spin_android = true; c:geometry(t.workarea)"
+   else die "cage-window-start: where is x,y,w,h or an output name"
+   fi
+   state_dir
+   if alive_exe $STATE/user/cage.pid "$CAGE/bin/cage" > /dev/null; then echo "cage: already running"; return 0; fi
+   x_session
+   renderer=pixman
+   [ "$force" = gpu ] && renderer=gles2
+   udir=$STATE/user
+   fresh_udir "$move"
+   android_env
+   echo "x11 $renderer $where${nomod:+ nomod}" > $STATE/gpu
+   setsid runuser -u "$user" -- env -i HOME="$U_HOME" USER="$user" LOGNAME="$user" PATH=/System/Index/bin:/bin:/usr/bin \
+      XDG_RUNTIME_DIR="$udir/xdg" DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" WLR_BACKENDS=x11 WLR_X11_OUTPUTS=1 \
+      WLR_RENDERER="$renderer" GOBO_CAGE_DIR="$udir" "${NOMOD_ENV[@]}" "${ANDROID_ENV[@]}" \
+      "$KIT/bin/gobo-cage-run" "$CAGE" x11 "$( [ -n "$move" ] && echo keep || echo android)" < /dev/null > /dev/null 2>&1 &
+   for i in $(seq 1 100)
+   do
+      pid=$(alive_exe "$udir/cage.pid" "$CAGE/bin/cage") && break
+      sleep 0.1
+   done
+   [ -n "${pid:-}" ] || { [ -L "$udir/cage.log" ] || tail -n 20 "$udir/cage.log" 2> /dev/null >&2; die "Cage did not start (log: $udir/cage.log)"; }
+   # the window: wlroots names it "wlroots - X11-1"; Awesome places it (as the user, through awesome-client).
+   # kit 2.1: a clear answer instead of a silent 16 s wait: what was expected, what was found
+   wid= last=
+   for i in $(seq 1 50)
+   do
+      res=$(as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" DBUS_SESSION_BUS_ADDRESS= awesome-client \
+         "for _, c in ipairs(client.get()) do if (c.name or ''):match('^wlroots %- X11') then $lua; return 'placed ' .. c.window end end local n = {}; for _, c in ipairs(client.get()) do n[#n + 1] = c.name or '?' end return 'none ' .. table.concat(n, ' | ')" 2>&1 |
+         sed -n 's/^[[:space:]]*string "\(.*\)"$/\1/p' | tail -n 1)
+      case "$res" in
+         placed\ *) wid=${res#placed }; [[ "$wid" =~ ^[0-9]+$ ]] && break; wid= ;;
+         nooutput*) die "Android's window cannot go to monitor $where: expected a desktop screen with monitor '$where', found screens: ${res#nooutput }" ;;
+         none*) last=${res#none } ;;
+         *) last="no answer from Awesome (awesome-client: '$res')" ;;
+      esac
+      alive_exe "$udir/cage.pid" "$CAGE/bin/cage" > /dev/null || { tail -n 15 "$udir/cage.log" >&2 2> /dev/null; die "Cage ended before its window appeared (log: $udir/cage.log)"; }
+      sleep 0.2
+   done
+   [ -n "$wid" ] || die "Android's window did not appear: expected a window named 'wlroots - X11-1' within about 10 s, found windows: ${last:-none} (log: $udir/cage.log)"
+   # once more when Android shows its first picture (the window is then named "Waydroid"): the window can
+   # be resized back to its first size while Android starts (at most 3 minutes, then it gives up)
+   ( for i in $(seq 1 90)
+     do
+        sleep 2
+        alive_exe "$udir/cage.pid" "$CAGE/bin/cage" > /dev/null || exit 0
+        as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" DBUS_SESSION_BUS_ADDRESS= awesome-client            "for _, c in ipairs(client.get()) do if c.window == $wid and c.name == 'Waydroid' then $lua; return 'placed' end end return 'none'" 2>&1 |
+           grep -q '"placed"' && exit 0
+     done ) < /dev/null > /dev/null 2>&1 &
+   echo "cage: started as a window on $X_DISPLAY (pid $pid, window $wid, renderer $renderer, $where${nomod:+, no modifiers})"
+}
+
+# back_to <vt>: switch to that VT; a switch that does not finish in 5 s (VT 8 left in "process" mode by a
+# compositor that died) is undone: VT 8 back to automatic switching, then switch again (stage 2)
+back_to() {
+   timeout 5 chvt "$1" && return 0
+   echo "cage: the switch to VT $1 did not finish; resetting VT $VT"
+   pkill -x chvt 2> /dev/null
+   python3 -c 'import fcntl, os, struct, sys
+fd = os.open("/dev/tty" + sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+fcntl.ioctl(fd, 0x5602, struct.pack("bbhhh", 0, 0, 0, 0, 0))   # VT_SETMODE: VT_AUTO
+fcntl.ioctl(fd, 0x4B3A, 0)                                     # KDSETMODE: KD_TEXT
+os.close(fd)' "$VT" 2> /dev/null
+   timeout 5 chvt "$1"
+}
+
+cage_stop() {
+   local pid i p prev
+   prev=$(cat $STATE/prev-vt 2> /dev/null)
+   [[ "$prev" =~ ^[0-9]+$ ]] && [ "$prev" != $VT ] || prev=7
+   if pid=$(alive_exe $STATE/user/cage.pid "$CAGE/bin/cage")
+   then
+      # stage 2: first back to the desktop while Cage (and seatd's hold on VT 8) still runs, then end Cage:
+      # a compositor that ends (or is killed) while its VT is in front can leave the VT switch hanging
+      [ "$(active_vt)" = $VT ] && back_to "$prev"
+      # 0.13.1: keep (Android moves): KILL, so Cage does not end its client (Android's session) on its way out
+      if [ "${1:-}" = keep ]; then kill -KILL "$pid"; else kill -TERM "$pid"; fi
+      for i in $(seq 1 100); do [ -d /proc/$pid ] || break; sleep 0.1; done
+      [ -d /proc/$pid ] && { kill -KILL "$pid"; echo "cage: had to be killed"; }
+      echo "cage: stopped"
+   else
+      echo "cage: not running"
+   fi
+   for p in $(pgrep -f "$CAGE/bin/" 2> /dev/null)
+   do
+      case "$(readlink /proc/$p/exe 2> /dev/null)" in
+         "$CAGE/bin/gobo-cage-hello"|"$CAGE/bin/cage") kill -KILL "$p" 2> /dev/null && echo "killed leftover $p" ;;
+      esac
+   done
+   # 0.13.1 stage 4b: Cage's log writer (gobo-cage-run) and Android's session processes Cage started (they can
+   # outlive Cage and keep the log fifo open). Only processes of that user whose command line is ours.
+   # (not with "keep": Android only moves to another screen and its session still writes into the log fifo;
+   # ending the writer would end the session with SIGPIPE, and Android with it)
+   p=$(cat $STATE/user/log.pid 2> /dev/null)
+   if [ "${1:-}" != keep ] && [[ "$p" =~ ^[0-9]+$ ]] && [ -d /proc/$p ] && tr '\0' ' ' < /proc/$p/cmdline 2> /dev/null | grep -q "$STATE/user/cage.log"
+   then kill -TERM "$p" 2> /dev/null && echo "cage: log writer ended"
+   fi
+   # 0.13.1 stage 4b: the waiting client of a Cage that Android had been moved to (gobo-android-keep; Cage killed
+   # with KILL leaves it), and at a full stop every process of the user still holding a Cage log fifo open
+   # (Android's session bus daemons from dbus-run-session, old log writers): nothing of Android stays behind
+   local u
+   u=$(stat -c %u $STATE/user 2> /dev/null)
+   if [[ "$u" =~ ^[0-9]+$ ]] && [ "$u" != 0 ]
+   then
+      for p in $(pgrep -u "$u" -f '^sleep 2147483647$' 2> /dev/null); do kill -TERM "$p" 2> /dev/null; done
+      if [ "${1:-}" != keep ]
+      then
+         for p in $(pgrep -u "$u" 2> /dev/null)
+         do ls -l /proc/$p/fd 2> /dev/null | grep -q "gobo-cage-test/user/cage.fifo" && kill -TERM "$p" 2> /dev/null
+         done
+      fi
+   fi
+   if [ "${1:-}" != keep ]   # keep: Android is only moving to another screen (gobo-android move)
+   then
+      for p in $(pgrep -f "$KIT/waydroid/lib/waydroid/waydroid.py --details-to-stdout show-full-ui" 2> /dev/null)
+      do [ "$(stat -c %u /proc/$p 2> /dev/null)" = 0 ] || kill -TERM "$p" 2> /dev/null
+      done
+   fi
+   [ "$(active_vt)" = $VT ] && back_to "$prev"
+   if [ -f $STATE/prev-vt ]   # Cage ran on VT 8 (not as a window)
+   then for i in $(seq 1 20); do deallocvt $VT 2> /dev/null && break; sleep 0.1; done
+   fi
+   rm -f $STATE/prev-vt $STATE/gpu
+   note_hide > /dev/null   # 0.13.1 stage 4c: the "Android paused" picture goes with its Cage
+}
+
+# cage_user: the user who runs Cage (the owner of $STATE/user); sets U_NAME U_UID U_GID U_HOME; 1 when none
+cage_user() {
+   local u n
+   [ -d $STATE/user ] && [ ! -L $STATE/user ] || return 1
+   u=$(stat -c %u $STATE/user) && [[ "$u" =~ ^[0-9]+$ ]] && [ "$u" != 0 ] || return 1
+   n=$(getent passwd "$u" | cut -d: -f1) && [ -n "$n" ] || return 1
+   user_ok "$n"
+}
+
+# to-desktop [window] (0.13.1 stage 4c): screen 8 -> the desktop's screen; "window": and the Desktops window there
+to_desktop() {
+   local prev
+   prev=$(cat $STATE/prev-vt 2> /dev/null)
+   [[ "$prev" =~ ^[0-9]+$ ]] && [ "$prev" != $VT ] || prev=7
+   [ "$(active_vt)" = $VT ] && back_to "$prev"
+   [ "${1:-}" = window ] || return 0
+   cage_user || die "no Cage runs"
+   x_session
+   sleep 0.3   # X takes the keyboard back after the switch; the window's key grab needs it
+   as_user env DISPLAY="$X_DISPLAY" XAUTHORITY="$X_AUTH" DBUS_SESSION_BUS_ADDRESS= awesome-client \
+      'local ok, d = pcall(require, "spin.desktops"); if ok and d.show then d.show() end' > /dev/null 2>&1
+   return 0
+}
+
+# note-show paused / note-hide (0.13.1 stage 4c): gobo-android-note over Android inside the running Cage
+NOTE_BIN=$KIT/bin/gobo-android-note
+note_pid() {
+   local pid
+   [ -f $STATE/note.pid ] && [ ! -L $STATE/note.pid ] || return 1
+   pid=$(head -c 16 $STATE/note.pid | tr -cd 0-9)
+   [ -n "$pid" ] && tr '\0' ' ' 2> /dev/null < /proc/$pid/cmdline | grep -qF "$NOTE_BIN paused" || return 1
+   echo "$pid"
+}
+note_show() {
+   local pid
+   trusted "$NOTE_BIN"
+   alive_exe $STATE/user/cage.pid "$CAGE/bin/cage" > /dev/null || { echo "note: no Cage runs"; return 0; }
+   note_pid > /dev/null && { echo "note: already shown"; return 0; }
+   cage_user || die "no Cage runs"
+   [ -S $STATE/user/xdg/wayland-0 ] || die "Cage's Wayland socket is missing"
+   setsid runuser -u "$U_NAME" -- env -i HOME="$U_HOME" PATH=/System/Index/bin:/bin:/usr/bin LANG=C.UTF-8 \
+      XDG_RUNTIME_DIR=$STATE/user/xdg WAYLAND_DISPLAY=wayland-0 /System/Index/bin/python3 -I "$NOTE_BIN" paused \
+      < /dev/null > /dev/null 2>&1 &
+   echo $! > $STATE/note.pid
+   echo "note: Android paused (shown)"
+}
+note_hide() {
+   local pid
+   if pid=$(note_pid); then kill -TERM "$pid" 2> /dev/null; echo "note: ended"; fi
+   rm -f $STATE/note.pid
+}
+
+status() {
+   local pid
+   echo "seatd=$(alive_exe $STATE/seatd.pid "$CAGE/bin/seatd" > /dev/null && echo kit || { seatd_running_other && echo other || echo no; })"
+   if pid=$(alive_exe $STATE/user/cage.pid "$CAGE/bin/cage"); then echo "cage=running pid=$pid"; else echo "cage=no"; fi
+   echo "active_vt=$(active_vt)"
+   [ -f $STATE/gpu ] && echo "using=$(cat $STATE/gpu)"
+   return 0
+}
+
+[ $# -ge 1 ] || die "usage: gobo-cage-helper seatd-start <user> | seatd-stop | cage-start <user> [sw|gpu] [hello|android] [output=NAME] [nomod] | cage-window-start <user> sw|gpu <x,y,w,h|output> [nomod] | outputs [NAME] | x-output <user> NAME | cage-stop | to-desktop [window] | note-show paused | note-hide | status | gpu"
+cmd=$1; shift
+case "$cmd" in
+   seatd-start) [ $# -eq 1 ] || die "usage: seatd-start <user>"; seatd_start "$1" ;;
+   seatd-stop)  [ $# -eq 0 ] || die "usage: seatd-stop"; seatd_stop ;;
+   cage-start)  [ $# -ge 1 ] && [ $# -le 6 ] || die "usage: cage-start <user> [sw|gpu] [hello|android] [output=NAME] [nomod]"; cage_start "$@" ;;
+   cage-window-start) [ $# -ge 3 ] && [ $# -le 5 ] || die "usage: cage-window-start <user> sw|gpu <x,y,w,h|output> [nomod]"; cage_window_start "$@" ;;
+   outputs)     [ $# -le 1 ] || die "usage: outputs [NAME]"; card_path
+                if [ $# -eq 1 ]; then drm_output "$1"; else echo "card=$CARD"; connectors; fi ;;
+   x-output)    [ $# -eq 2 ] || die "usage: x-output <user> NAME"; user_ok "$1"; x_output "$2" ;;
+   cage-stop)   [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = keep ]; } || die "usage: cage-stop [keep]"; cage_stop "$@" ;;
+   status)      [ $# -eq 0 ] || die "usage: status"; status ;;
+   to-desktop)  [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = window ]; } || die "usage: to-desktop [window]"; to_desktop "$@" ;;
+   note-show)   [ $# -eq 1 ] && [ "$1" = paused ] || die "usage: note-show paused"; state_dir; note_show ;;
+   note-hide)   [ $# -eq 0 ] || die "usage: note-hide"; note_hide ;;
+   gpu)         [ $# -eq 0 ] || die "usage: gpu"; "$KIT/bin/gobo-android-gpu" ;;
+   *) die "unknown command '$cmd'" ;;
+esac

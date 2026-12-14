@@ -32,6 +32,7 @@ AUTO_FILE="$STATE_DIR/auto"
 LAST_CHECK_FILE="$STATE_DIR/last-check"
 PREV_FILE="$STATE_DIR/prev-version"
 LAST_ERR_FILE="$STATE_DIR/last-error"
+REMOVED_FILE="$STATE_DIR/removed"
 LOCK_FILE="/Data/Variable/run/gobo-browser-update.lock"
 LOG_FILE="/Data/Variable/log/gobo-browser-update.log"
 
@@ -52,7 +53,19 @@ ver_gt() {
 }
 
 current_ver() {
-   readlink /Programs/Firefox/Current 2>/dev/null || echo "unknown"
+   if [ -f "$REMOVED_FILE" ]; then
+      echo "none"
+      return
+   fi
+   readlink /Programs/Firefox/Current 2>/dev/null || echo "none"
+}
+
+unlink_firefox() {
+   local l
+   find /System/Index -xdev -lname '/Programs/Firefox/*' -print0 2>/dev/null | xargs -0 -r rm -f
+   rm -f /Programs/Firefox/Current
+   update-desktop-database /System/Index/share/applications >/dev/null 2>&1 || true
+   gtk-update-icon-cache -f -q /System/Index/share/icons/hicolor >/dev/null 2>&1 || true
 }
 
 slot_ver() {
@@ -125,6 +138,7 @@ write_firefox_launcher() {
    cat > "$dst" <<'LAUNCHER'
 #!/bin/bash
 # GoboRefined launcher for Firefox ESR (preserves ~/.mozilla/firefox/goborefined-esr).
+export MOZ_GTK_TITLEBAR_DECORATION="${MOZ_GTK_TITLEBAR_DECORATION:-client}"
 pkgdir=$(readlink -f "$(dirname "$(which firefox)")/../package")
 for a in "$@"
 do case "$a" in
@@ -175,19 +189,26 @@ health_check_firefox() {
    mkdir -p "$hc_dir/prof" "$hc_dir/run"
    chmod 700 "$hc_dir/run"
    local rc=0
-   # Step 1: binary runs and reports version
-   if ! HOME="$hc_dir" timeout 15 "$bin" --version >/dev/null 2>&1; then
+   # Step 1: binary runs and reports version (unset XAUTHORITY/DISPLAY so root in a user session works)
+   if ! env -u DISPLAY -u XAUTHORITY -u WAYLAND_DISPLAY HOME="$hc_dir" timeout 15 "$bin" --version >"$hc_dir/hc.log" 2>&1; then
       rc=1
    fi
-   # Step 2: real headless startup + screenshot of about:blank
+   # Step 2: real headless startup + screenshot of about:blank (retry once on transient first-boot race)
    if [ "$rc" = "0" ]; then
-      local shot="$hc_dir/hc.png"
-      HOME="$hc_dir" XDG_RUNTIME_DIR="$hc_dir/run" MOZ_HEADLESS=1 \
-         timeout 40 "$bin" --headless --no-remote --profile "$hc_dir/prof" --screenshot "$shot" about:blank >"$hc_dir/hc.log" 2>&1 || rc=1
-      [ -s "$shot" ] || rc=1
-      if [ "$rc" != "0" ] && [ -s "$hc_dir/hc.log" ]; then
-         tail -n 10 "$hc_dir/hc.log" >&2
-      fi
+      local shot="$hc_dir/hc.png" attempt
+      rc=1
+      for attempt in 1 2; do
+         rm -f "$shot"
+         if env -u DISPLAY -u XAUTHORITY -u WAYLAND_DISPLAY HOME="$hc_dir" XDG_RUNTIME_DIR="$hc_dir/run" MOZ_HEADLESS=1 \
+               timeout 40 "$bin" --headless --no-remote --profile "$hc_dir/prof" --screenshot "$shot" about:blank >>"$hc_dir/hc.log" 2>&1 && [ -s "$shot" ]; then
+            rc=0
+            break
+         fi
+         sleep 1
+      done
+   fi
+   if [ "$rc" != "0" ] && [ -s "$hc_dir/hc.log" ]; then
+      tail -n 10 "$hc_dir/hc.log" >&2
    fi
    rm -rf --one-file-system -- "$hc_dir"
    return "$rc"
@@ -294,12 +315,13 @@ cmd_update() {
    avail_kb=$(df -Pk /Programs | awk 'NR==2 { print $4 }')
    [ "${avail_kb:-0}" -ge 614400 ] || die "not enough free disk space on /Programs (need at least 600 MB)"
 
-   local tmp work_prog=""
-   tmp=$(mktemp -d /Data/Variable/tmp/gobo-ff.XXXXXX) || die "could not create temporary folder"
-   chmod 700 "$tmp"
+   UPD_TMP=$(mktemp -d /Data/Variable/tmp/gobo-ff.XXXXXX) || die "could not create temporary folder"
+   UPD_WORK_PROG=""
+   chmod 700 "$UPD_TMP"
    cleanup_upd() {
-      rm -rf --one-file-system -- "$tmp"
-      [ -n "$work_prog" ] && [ -d "$work_prog" ] && rm -rf --one-file-system -- "$work_prog"
+      [ -n "${UPD_TMP:-}" ] && [ -d "${UPD_TMP:-}" ] && rm -rf --one-file-system -- "$UPD_TMP"
+      [ -n "${UPD_WORK_PROG:-}" ] && [ -d "${UPD_WORK_PROG:-}" ] && rm -rf --one-file-system -- "$UPD_WORK_PROG"
+      return 0
    }
    trap cleanup_upd EXIT
 
@@ -307,15 +329,15 @@ cmd_update() {
    local tar_rel="linux-x86_64/en-US/firefox-$target_ver.tar.xz"
    echo "Downloading Firefox $target_ver and Mozilla signatures..."
    log "update started: $cur -> $target_ver (from $rel_url)"
-   curl -fsSL --max-time 30 -o "$tmp/SHA512SUMS" "$rel_url/SHA512SUMS" || die "failed to download SHA512SUMS"
-   curl -fsSL --max-time 30 -o "$tmp/SHA512SUMS.asc" "$rel_url/SHA512SUMS.asc" || die "failed to download SHA512SUMS.asc"
-   curl -fsSL --max-time 30 -o "$tmp/KEY" "$rel_url/KEY" 2>/dev/null || rm -f "$tmp/KEY"
+   curl -fsSL --max-time 30 -o "$UPD_TMP/SHA512SUMS" "$rel_url/SHA512SUMS" || die "failed to download SHA512SUMS"
+   curl -fsSL --max-time 30 -o "$UPD_TMP/SHA512SUMS.asc" "$rel_url/SHA512SUMS.asc" || die "failed to download SHA512SUMS.asc"
+   curl -fsSL --max-time 30 -o "$UPD_TMP/KEY" "$rel_url/KEY" 2>/dev/null || rm -f "$UPD_TMP/KEY"
 
    echo "Verifying Mozilla OpenPGP signature..."
    local extra_arg=()
-   [ -s "$tmp/KEY" ] && extra_arg=(--extra-key "$tmp/KEY")
+   [ -s "$UPD_TMP/KEY" ] && extra_arg=(--extra-key "$UPD_TMP/KEY")
    local vout
-   if ! vout=$(python3 -I "$PGP_VERIFY" --primary-fp "$MOZILLA_PRIMARY_FP" --key "$KEY_FILE" "${extra_arg[@]}" --sig "$tmp/SHA512SUMS.asc" --file "$tmp/SHA512SUMS" 2>&1); then
+   if ! vout=$(python3 -I "$PGP_VERIFY" --primary-fp "$MOZILLA_PRIMARY_FP" --key "$KEY_FILE" "${extra_arg[@]}" --sig "$UPD_TMP/SHA512SUMS.asc" --file "$UPD_TMP/SHA512SUMS" 2>&1); then
       record_error "OpenPGP signature verification failed for $target_ver"
       log "FAILED OpenPGP verification for $target_ver: $vout"
       die "Mozilla OpenPGP signature verification FAILED: $vout"
@@ -324,15 +346,15 @@ cmd_update() {
    log "$vout"
 
    local expected_sha512
-   expected_sha512=$(awk -v f="$tar_rel" '$2 == f { print $1; exit }' "$tmp/SHA512SUMS")
+   expected_sha512=$(awk -v f="$tar_rel" '$2 == f { print $1; exit }' "$UPD_TMP/SHA512SUMS")
    [[ "$expected_sha512" =~ ^[0-9a-fA-F]{128}$ ]] || die "could not find $tar_rel in verified SHA512SUMS"
 
    echo "Downloading firefox-$target_ver.tar.xz..."
-   curl -fsSL --max-time 600 -o "$tmp/firefox.tar.xz" "$rel_url/$tar_rel" || die "failed to download firefox-$target_ver.tar.xz"
+   curl -fsSL --max-time 600 -o "$UPD_TMP/firefox.tar.xz" "$rel_url/$tar_rel" || die "failed to download firefox-$target_ver.tar.xz"
 
    echo "Verifying SHA-512 checksum..."
    local actual_sha512
-   actual_sha512=$(sha512sum "$tmp/firefox.tar.xz" | awk '{ print $1 }')
+   actual_sha512=$(sha512sum "$UPD_TMP/firefox.tar.xz" | awk '{ print $1 }')
    if [ "${actual_sha512,,}" != "${expected_sha512,,}" ]; then
       record_error "SHA-512 mismatch for $target_ver"
       log "FAILED SHA-512 mismatch for $target_ver"
@@ -341,33 +363,45 @@ cmd_update() {
 
    echo "Installing Firefox $target_ver into /Programs/Firefox/$target_ver..."
    mkdir -p /Programs/Firefox
-   work_prog=$(mktemp -d "/Programs/Firefox/.install-XXXXXX") || die "cannot create install directory"
-   chmod 755 "$work_prog"
-   mkdir -p "$work_prog/bin" "$work_prog/Resources" "$work_prog/share/applications" "$work_prog/share/icons"
-   tar xf "$tmp/firefox.tar.xz" -C "$work_prog" || die "failed to unpack firefox-$target_ver.tar.xz"
-   mv "$work_prog/firefox" "$work_prog/package" || die "unexpected Firefox tarball layout"
-   [ -x "$work_prog/package/firefox" ] && [ -f "$work_prog/package/libxul.so" ] || die "incomplete Firefox binary tree"
+   UPD_WORK_PROG=$(mktemp -d "/Programs/Firefox/.install-XXXXXX") || die "cannot create install directory"
+   chmod 755 "$UPD_WORK_PROG"
+   mkdir -p "$UPD_WORK_PROG/bin" "$UPD_WORK_PROG/Resources" "$UPD_WORK_PROG/share/applications" "$UPD_WORK_PROG/share/icons"
+   tar xf "$UPD_TMP/firefox.tar.xz" -C "$UPD_WORK_PROG" || die "failed to unpack firefox-$target_ver.tar.xz"
+   mv "$UPD_WORK_PROG/firefox" "$UPD_WORK_PROG/package" || die "unexpected Firefox tarball layout"
+   [ -x "$UPD_WORK_PROG/package/firefox" ] && [ -f "$UPD_WORK_PROG/package/libxul.so" ] || die "incomplete Firefox binary tree"
 
-   mkdir -p "$work_prog/package/distribution"
-   printf '%s\n' '{' '  "policies": {' '    "DisableAppUpdate": true' '  }' '}' > "$work_prog/package/distribution/policies.json"
-   write_firefox_launcher "$work_prog/bin/firefox"
+   mkdir -p "$UPD_WORK_PROG/package/distribution"
+   printf '%s\n' \
+      '{' \
+      '  "policies": {' \
+      '    "DisableAppUpdate": true,' \
+      '    "Preferences": {' \
+      '      "browser.tabs.inTitlebar": {' \
+      '        "Value": 1,' \
+      '        "Status": "default"' \
+      '      }' \
+      '    }' \
+      '  }' \
+      '}' > "$UPD_WORK_PROG/package/distribution/policies.json"
+   write_firefox_launcher "$UPD_WORK_PROG/bin/firefox"
 
-   # Reuse desktop entry and icons from the active Firefox installation
+   # Reuse desktop entry and icons from the active or slot Firefox installation
    local ref="/Programs/Firefox/$cur"
-   [ -d "$ref/share/applications" ] && cp -a "$ref/share/applications/." "$work_prog/share/applications/" 2>/dev/null || true
-   [ -d "$ref/share/icons" ] && cp -a "$ref/share/icons/." "$work_prog/share/icons/" 2>/dev/null || true
-   printf '[Name] Firefox\n[Summary] Mozilla Firefox ESR %s (updated by gobo-browser-update)\n[License] MPL-2.0\n[Homepage] https://www.mozilla.org/firefox/\n' "$target_ver" > "$work_prog/Resources/Description"
+   [ -d "$ref/share/applications" ] || ref="/System/Slot/Programs/Firefox/$(slot_ver)"
+   [ -d "$ref/share/applications" ] && cp -a "$ref/share/applications/." "$UPD_WORK_PROG/share/applications/" 2>/dev/null || true
+   [ -d "$ref/share/icons" ] && cp -a "$ref/share/icons/." "$UPD_WORK_PROG/share/icons/" 2>/dev/null || true
+   printf '[Name] Firefox\n[Summary] Mozilla Firefox ESR %s (updated by gobo-browser-update)\n[License] MPL-2.0\n[Homepage] https://www.mozilla.org/firefox/\n' "$target_ver" > "$UPD_WORK_PROG/Resources/Description"
 
-   chown -R root:root "$work_prog"
-   chmod -R go-w "$work_prog"
+   chown -R root:root "$UPD_WORK_PROG"
+   chmod -R go-w "$UPD_WORK_PROG"
 
    local target_dir="/Programs/Firefox/$target_ver"
    if [ -d "$target_dir" ] && [ "$force" = "1" ] && [ ! -d "/System/Slot/Programs/Firefox/$target_ver" ]; then
       rm -rf --one-file-system -- "$target_dir"
    fi
    [ ! -e "$target_dir" ] || die "/Programs/Firefox/$target_ver already exists"
-   mv -T -- "$work_prog" "$target_dir"
-   work_prog=""
+   mv -T -- "$UPD_WORK_PROG" "$target_dir"
+   UPD_WORK_PROG=""
 
    # Activate and run headless health check; automatically roll back on failure
    echo "Activating Firefox $target_ver and running startup health check..."
@@ -383,6 +417,7 @@ cmd_update() {
       die "Firefox $target_ver failed startup check and was rolled back to $cur"
    fi
 
+   rm -f "$REMOVED_FILE"
    if valid_ver "$cur" && [ "$cur" != "$target_ver" ]; then
       printf '%s\n' "$cur" > "$PREV_FILE"
       chmod 644 "$PREV_FILE"
@@ -427,8 +462,65 @@ cmd_auto() {
    esac
 }
 
+cmd_remove() {
+   need_root
+   mkdir -p "$(dirname "$LOCK_FILE")" "$STATE_DIR"
+   exec 9> "$LOCK_FILE"
+   flock -n 9 || die "another browser update is already running"
+
+   echo "Removing Firefox ESR from this system..."
+   unlink_firefox
+   local d base
+   for d in /Programs/Firefox/*esr; do
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      base=$(basename "$d")
+      valid_ver "$base" || continue
+      [ -d "/System/Slot/Programs/Firefox/$base" ] && continue
+      rm -rf --one-file-system -- "$d"
+   done
+   rm -f "$PREV_FILE" "$LAST_ERR_FILE"
+   date -u '+%Y-%m-%dT%H:%M:%SZ' > "$REMOVED_FILE"
+   chmod 644 "$REMOVED_FILE"
+   record_check "removed" ""
+   log "REMOVED Firefox ESR"
+   echo "REMOVED Firefox ESR (your bookmarks/profile in ~/.mozilla are kept)."
+}
+
+cmd_install() {
+   need_root
+   mkdir -p "$(dirname "$LOCK_FILE")" "$STATE_DIR"
+   rm -f "$REMOVED_FILE"
+   # Reactivate newest available local/slot ESR first so Firefox works immediately even if offline
+   local best="" d base
+   for d in /Programs/Firefox/*esr; do
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      base=$(basename "$d")
+      valid_ver "$base" || continue
+      [ -x "$d/package/firefox" ] || continue
+      if ! valid_ver "$best" || ver_gt "$base" "$best"; then
+         best="$base"
+      fi
+   done
+   if valid_ver "$best"; then
+      echo "Activating Firefox $best..."
+      activate_firefox "$best"
+   fi
+   # Check Mozilla for newer ESR if online; do not fail install if slot version is active and offline
+   if ! cmd_update "$@"; then
+      if valid_ver "$(current_ver)"; then
+         echo "INSTALLED-OK $(current_ver) (offline; using local build)"
+         return 0
+      fi
+      return 1
+   fi
+}
+
 cmd_reconcile() {
    need_root
+   if [ -f "$REMOVED_FILE" ]; then
+      unlink_firefox
+      return 0
+   fi
    # After a system A/B update, if the new system slot carries a newer Firefox ESR than Current,
    # switch Current to the newest valid ESR across both the slot and the persistent overlay.
    local cur best d base
@@ -452,6 +544,7 @@ cmd_reconcile() {
 
 cmd_auto_run() {
    need_root
+   [ ! -f "$REMOVED_FILE" ] || return 0
    [ "$(auto_setting)" = "on" ] || return 0
    # At most once every 20 hours
    if [ -f "$LAST_CHECK_FILE" ]; then
@@ -465,13 +558,15 @@ cmd_auto_run() {
    cmd_update >/dev/null 2>&1 || true
 }
 
-[ $# -ge 1 ] || die "usage: gobo-browser-update status|check|update|undo|auto|reconcile|auto-run"
+[ $# -ge 1 ] || die "usage: gobo-browser-update status|check|install|update|undo|remove|auto|reconcile|auto-run"
 CMD="$1"; shift
 case "$CMD" in
    status)    cmd_status "$@" ;;
    check)     cmd_check "$@" ;;
+   install)   cmd_install "$@" ;;
    update)    cmd_update "$@" ;;
    undo)      cmd_undo "$@" ;;
+   remove)    cmd_remove "$@" ;;
    auto)      cmd_auto "$@" ;;
    reconcile) cmd_reconcile "$@" ;;
    auto-run)  cmd_auto_run "$@" ;;

@@ -231,6 +231,100 @@ local function describe(st)
    return "Not connected" .. (st.wireless and "\nClick to pick a Wi-Fi network" or "\nNo network cable, no Wi-Fi adapter found")
 end
 
+-- 0.12.0: sign-in pages and Private DNS (gobo-net writes the state; docs/network-plan.md) --------
+
+local naughty = require("naughty")
+local NET_STATE = "/Data/Variable/run/gobo-net/state"
+local FW_NET = "/Data/Variable/run/gobo-firewall.network"
+-- 0.12.0: what a Public network closes (Remote access, ports the administrator opened)
+local function something_to_close()
+   return read("/Data/Variable/lib/gobo-settings/ssh-enabled") ~= nil
+      or ((read("/Data/Variable/lib/gobo-settings/open-ports") or ""):match("%d") ~= nil)
+end
+
+local function net_state()
+   local t = {}
+   for k, v in (read(NET_STATE) or ""):gmatch("([%w_]+)=([^\n]*)") do t[k] = v end
+   return t
+end
+
+local function seen_file() return (os.getenv("HOME") or "/tmp") .. "/.cache/goborefined/seen-networks" end
+local function seen(id)
+   for line in (read(seen_file()) or ""):gmatch("[^\n]+") do if line == id then return true end end
+   return false
+end
+local function remember(id)
+   os.execute("mkdir -p " .. ("%q"):format((os.getenv("HOME") or "/tmp") .. "/.cache/goborefined"))
+   local f = io.open(seen_file(), "a")
+   if f then f:write(id, "\n") f:close() end
+end
+
+local portal_note, dns_note, last_portal, last_dns
+local function sign_in() awful.spawn({ "gobo-portal-signin" }) end
+
+-- extra tooltip lines, and the notifications when the state changes
+local function portal_watch()
+   local t = net_state()
+   local portal, dns = t.portal, t.dns
+   if portal ~= last_portal then
+      if portal == "signin" then
+         portal_note = naughty.notify({
+            title = "This network needs you to sign in",
+            text = "Its sign-in page opens in a separate, clean browser window. Click here to open it.",
+            timeout = 0,
+            run = function(n) sign_in() naughty.destroy(n) end,
+         })
+      elseif portal_note then
+         naughty.destroy(portal_note) portal_note = nil
+         if last_portal == "signin" and portal == "online" then
+            naughty.notify({ title = "Signed in", text = "This network is connected to the internet now.", timeout = 6 })
+         end
+      end
+      last_portal = portal
+   end
+   if dns ~= last_dns then
+      if dns == "unreachable" then
+         dns_note = naughty.notify({
+            title = "Private DNS not reachable",
+            text = "Websites do not open: this network blocks the Private DNS provider. " ..
+               "Choose another provider or switch Private DNS off in Settings > Network > Private DNS.",
+            timeout = 30,
+         })
+      elseif dns_note then
+         naughty.destroy(dns_note) dns_note = nil
+      end
+      last_dns = dns
+   end
+   -- a network seen for the first time while it counts as Public: say so once (only when Remote
+   -- access is on or ports are open, since otherwise nothing is closed)
+   local fw = read(FW_NET) or ""
+   local id = fw:match("current (%S+)")
+   local closing = fw:match("mode public") and something_to_close()
+   if id and closing and not seen(id) then
+      remember(id)
+      naughty.notify({
+         title = "Public network",
+         text = "Ports you opened and Remote access are closed on this network. If it is your home " ..
+            "or work network, mark it as trusted in Settings > Network (next to its name).",
+         timeout = 12,
+      })
+   elseif id and not seen(id) then
+      remember(id)
+   end
+   local extra = ""
+   if portal == "signin" then extra = "\nSign-in needed: click the notification, or run gobo-portal-signin"
+   elseif portal == "offline" then extra = "\nNo internet (the network does not reach it)"
+   end
+   if dns == "on" then extra = extra .. "\nPrivate DNS: on"
+   elseif dns == "unreachable" then extra = extra .. "\nPrivate DNS: not reachable"
+   elseif dns == "waiting" then extra = extra .. "\nPrivate DNS: waits for the sign-in"
+   end
+   if closing then extra = extra .. "\nPublic network: opened ports closed" end
+   return extra
+end
+network.sign_in = sign_in
+network.portal_watch = portal_watch   -- lab test (vm/net-advanced-test.sh)
+
 -- Widget --------------------------------------------------------------------------
 
 -- args.menu_widget: GoboNet's widget (gobonet.new()); its click handler opens the list
@@ -252,7 +346,8 @@ function network.new(args)
       else
          widget:set_image(network.icon(st.kind, st.level))
       end
-      tip.text = describe(st)
+      local okx, extra = pcall(portal_watch)
+      tip.text = describe(st) .. (okx and extra or "")
       last = st
       return st
    end

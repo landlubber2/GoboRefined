@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+# gobo-screenshot-keys (GoboRefined 0.13.6): watches Print and Win+Shift+S via XInput2 raw events.
+#
+# When a GTK, Qt or Chrome popup/context menu is open, the application holds an active X11
+# XGrabKeyboard, so AwesomeWM's passive root-window keybindings for Print and Win+Shift+S do not
+# fire. XInput2 XI_RawKeyPress on XIAllMasterDevices still delivers raw key presses even during
+# an active keyboard grab. This helper listens for Print and Win+Shift+S and prints one line per
+# trigger:
+#
+#     screenshot-screen     (Print)
+#     screenshot            (Super+Shift+S)
+#
+# rc.lua starts it with awful.spawn.with_line_callback and debounces against its own normal
+# bindings so presses outside a menu never fire twice. Exits quietly when Awesome or X goes away.
+import ctypes
+import ctypes.util
+import signal
+import sys
+
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+
+x11 = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11") or "libX11.so.6")
+xi = ctypes.cdll.LoadLibrary(ctypes.util.find_library("Xi") or "libXi.so.6")
+
+c_int, c_uint, c_long, c_ulong, c_void_p, c_ubyte = (
+    ctypes.c_int, ctypes.c_uint, ctypes.c_long, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ubyte
+)
+
+
+class XGenericEventCookie(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("extension", c_int),
+        ("evtype", c_int),
+        ("cookie", c_uint),
+        ("data", c_void_p),
+    ]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", c_int),
+        ("xcookie", XGenericEventCookie),
+        ("pad", c_long * 24),
+    ]
+
+
+class XIEventMask(ctypes.Structure):
+    _fields_ = [
+        ("deviceid", c_int),
+        ("mask_len", c_int),
+        ("mask", ctypes.POINTER(c_ubyte)),
+    ]
+
+
+class XIRawEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("extension", c_int),
+        ("evtype", c_int),
+        ("time", c_ulong),
+        ("deviceid", c_int),
+        ("sourceid", c_int),
+        ("detail", c_int),
+        ("flags", c_int),
+    ]
+
+
+x11.XOpenDisplay.restype = c_void_p
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XDefaultRootWindow.restype = c_ulong
+x11.XDefaultRootWindow.argtypes = [c_void_p]
+x11.XQueryExtension.restype = c_int
+x11.XQueryExtension.argtypes = [c_void_p, ctypes.c_char_p, ctypes.POINTER(c_int),
+                                ctypes.POINTER(c_int), ctypes.POINTER(c_int)]
+x11.XKeysymToKeycode.restype = c_ubyte
+x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+x11.XQueryKeymap.restype = c_int
+x11.XQueryKeymap.argtypes = [c_void_p, ctypes.c_char * 32]
+x11.XNextEvent.argtypes = [c_void_p, ctypes.POINTER(XEvent)]
+x11.XGetEventData.restype = c_int
+x11.XGetEventData.argtypes = [c_void_p, ctypes.POINTER(XGenericEventCookie)]
+x11.XFreeEventData.argtypes = [c_void_p, ctypes.POINTER(XGenericEventCookie)]
+x11.XFlush.argtypes = [c_void_p]
+
+xi.XIQueryVersion.restype = c_int
+xi.XIQueryVersion.argtypes = [c_void_p, ctypes.POINTER(c_int), ctypes.POINTER(c_int)]
+xi.XISelectEvents.restype = c_int
+xi.XISelectEvents.argtypes = [c_void_p, c_ulong, ctypes.POINTER(XIEventMask), c_int]
+
+GENERIC_EVENT = 35
+XI_ALL_MASTER_DEVICES = 1
+XI_RAW_KEY_PRESS = 13
+
+dpy = x11.XOpenDisplay(None)
+if not dpy:
+    sys.stderr.write("gobo-screenshot-keys: cannot open the display\n")
+    sys.exit(1)
+
+xi_opcode, first_ev, first_err = c_int(0), c_int(0), c_int(0)
+if not x11.XQueryExtension(dpy, b"XInputExtension", ctypes.byref(xi_opcode),
+                           ctypes.byref(first_ev), ctypes.byref(first_err)):
+    sys.stderr.write("gobo-screenshot-keys: XInputExtension not available\n")
+    sys.exit(1)
+
+# XInput 2.1+ is required so XI_RawKeyPress is still delivered during another client's active grab
+major, minor = c_int(2), c_int(2)
+if xi.XIQueryVersion(dpy, ctypes.byref(major), ctypes.byref(minor)) != 0:
+    sys.stderr.write("gobo-screenshot-keys: XInput 2.2 not supported\n")
+    sys.exit(1)
+
+root = x11.XDefaultRootWindow(dpy)
+mask_buf = (c_ubyte * 4)(0, 0, 0, 0)
+mask_buf[XI_RAW_KEY_PRESS >> 3] |= 1 << (XI_RAW_KEY_PRESS & 7)
+evmask = XIEventMask(XI_ALL_MASTER_DEVICES, 4, mask_buf)
+xi.XISelectEvents(dpy, root, ctypes.byref(evmask), 1)
+x11.XFlush(dpy)
+
+
+def kc(keysym):
+    return int(x11.XKeysymToKeycode(dpy, keysym))
+
+
+kc_print = kc(0xff61)   # XK_Print
+kc_s = kc(0x0073)       # XK_s
+kc_shift = tuple(k for k in (kc(0xffe1), kc(0xffe2)) if k)   # Shift_L, Shift_R
+kc_super = tuple(k for k in (kc(0xffeb), kc(0xffec)) if k)   # Super_L, Super_R
+kc_ctrl = tuple(k for k in (kc(0xffe3), kc(0xffe4)) if k)    # Control_L, Control_R
+kc_alt = tuple(k for k in (kc(0xffe9), kc(0xffea)) if k)     # Alt_L, Alt_R
+
+keymap = (ctypes.c_char * 32)()
+
+
+def any_down(codes):
+    for code in codes:
+        if keymap[code >> 3][0] & (1 << (code & 7)):
+            return True
+    return False
+
+
+ev = XEvent()
+while True:
+    x11.XNextEvent(dpy, ctypes.byref(ev))
+    if ev.type != GENERIC_EVENT:
+        continue
+    cookie = ev.xcookie
+    if cookie.extension != xi_opcode.value or cookie.evtype != XI_RAW_KEY_PRESS:
+        continue
+    if not x11.XGetEventData(dpy, ctypes.byref(cookie)):
+        continue
+    try:
+        detail = ctypes.cast(cookie.data, ctypes.POINTER(XIRawEvent)).contents.detail
+    finally:
+        x11.XFreeEventData(dpy, ctypes.byref(cookie))
+
+    if detail == kc_print and kc_print:
+        x11.XQueryKeymap(dpy, keymap)
+        if not any_down(kc_ctrl) and not any_down(kc_alt) and not any_down(kc_super):
+            sys.stdout.write("screenshot-screen\n")
+            sys.stdout.flush()
+    elif detail == kc_s and kc_s:
+        x11.XQueryKeymap(dpy, keymap)
+        if any_down(kc_super) and any_down(kc_shift) and not any_down(kc_ctrl) and not any_down(kc_alt):
+            sys.stdout.write("screenshot\n")
+            sys.stdout.flush()

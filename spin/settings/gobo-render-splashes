@@ -1,0 +1,55 @@
+#!/bin/sh
+# gobo-render-splashes <VERSION> <OUT_DIR>
+# Renders the rotating Minecraft-style LXDM login banners (00.png .. 11.png)
+# with crisp white "GoboRefined" and tilted yellow splash text cutting across "ed".
+# Runs during ISO build inside the image chroot (ImageMagick + Inter 4.1 installed).
+set -eu
+
+VER="${1:?usage: gobo-render-splashes <VERSION> <OUT_DIR>}"
+OUT="${2:?usage: gobo-render-splashes <VERSION> <OUT_DIR>}"
+F=/Programs/Inter/4.1/share/fonts/Inter
+[ -f "$F/Inter-Medium.ttf" ] && [ -f "$F/Inter-Bold.ttf" ] || { echo "gobo-render-splashes: Inter fonts missing in $F" >&2; exit 1; }
+
+mkdir -p "$OUT"
+TMP=$(mktemp -d /tmp/gobo-splashes.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT
+
+# Base white "GoboRefined" title with subtle drop shadow (660x156 transparent RGBA canvas;
+# PNG32: is mandatory so ImageMagick keeps sRGB TrueColorAlpha instead of collapsing to GrayA!)
+magick -size 660x156 xc:none \
+  -font "$F/Inter-Medium.ttf" -pointsize 66 -fill '#ffffff' -gravity center -annotate +0-6 'GoboRefined' \
+  \( +clone -background black -shadow 60x2+0+2 \) +swap -background none -layers merge +repage \
+  -gravity center -extent 660x156 -colorspace sRGB -depth 8 PNG32:"$TMP/base.png" 2>&1 | { grep -v 'configure file' || true; }
+
+render_one() {
+   idx="$1"
+   text="$2"
+   pt="${3:-22}"
+   # Render tilted yellow splash with crisp Minecraft-style dark offset shadow + subtle halo
+   magick -background none -gravity center \
+     -font "$F/Inter-Bold.ttf" -pointsize "$pt" -interline-spacing -2 \
+     -fill '#ffe81a' label:"$text" \
+     \( +clone -background '#3a3000' -shadow 100x0+2+2 \) +swap -background none -layers merge +repage \
+     \( +clone -background black -shadow 75x2+0+2 \) +swap -background none -layers merge +repage \
+     -background none -rotate 18 +repage -colorspace sRGB PNG32:"$TMP/s.png" 2>&1 | { grep -v 'configure file' || true; }
+
+   # Composite splash cutting across the upper part of "d" in "GoboRefined" (offset +202-4 from canvas center)
+   magick "$TMP/base.png" "$TMP/s.png" \
+     -gravity center -geometry +202-4 -composite \
+     -colorspace sRGB -depth 8 PNG32:"$OUT/$idx.png" 2>&1 | { grep -v 'configure file' || true; }
+}
+
+render_one 00 "$VER" 24
+render_one 01 "easy" 24
+render_one 02 "powerful" 22
+render_one 03 "simple" 24
+render_one 04 "out of the box" 21
+render_one 05 "OCD" 25
+render_one 06 "$(printf 'de\nbloated')" 21
+render_one 07 "$(printf 'got\ntired')" 22
+render_one 08 "$(printf 'check out\nwiki')" 21
+render_one 09 "long time coming" 20
+render_one 10 "i miss win7" 22
+render_one 11 "i miss 8 - oreo" 20
+
+echo "gobo-render-splashes: rendered 12 banners into $OUT (version $VER)"

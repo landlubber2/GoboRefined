@@ -1,0 +1,225 @@
+#!/System/Index/bin/python3 -I
+# gobo-android-keys (GoboRefined 0.13.1 stage 4c): the way back from Android's screen 8, run as root by gobo-android
+# while Android is shown on screen 8 (started with it, ended with it; never a boot service).
+#   gobo-android-keys <user>      <user>: the account that started Android (its desktop gets the Desktops window)
+# - Reads the keyboards (/dev/input/event* that have Tab and Shift keys) WITHOUT grabbing them (no EVIOCGRAB): Cage and
+#   Android still get every key. Only five keys are looked at (both Win keys, both Shift keys, Tab), and only whether
+#   they are down; every other key is skipped unread. Nothing is logged, stored or passed on.
+# - Win+Shift+Tab while virtual terminal 8 is in front: back to the desktop (gobo-cage-helper to-desktop window:
+#   VT 7 and the Desktops window opened in <user>'s Awesome). Ctrl+Alt+F7 keeps working as before.
+# - Keyboards plugged in later are picked up (a new look every 2 s).
+# - While <user>'s screen lock (xsecurelock) runs, screen 8 is not usable: switching to it (Ctrl+Alt+F8) goes back to
+#   the desktop at once (docs/android-plan.md 12.3). gobo-sleep leaves a mark (/run/gobo-android/return-after-lock)
+#   when it took the screen away from Android before sleeping: after the unlock, screen 8 comes back.
+import os
+import pwd
+import re
+import select
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+EV_KEY = 1
+TAB, LSHIFT, RSHIFT, LMETA, RMETA = 15, 42, 54, 125, 126
+WATCH = (TAB, LSHIFT, RSHIFT, LMETA, RMETA)
+EVENT = struct.Struct("llHHi")          # struct input_event (64-bit: time 16 bytes, type, code, value)
+HERE = os.path.dirname(os.path.realpath(__file__))
+HELPER = os.path.join(HERE, "gobo-cage-helper")
+MARK = "/run/gobo-android/return-after-lock"
+ENV = {"PATH": "/System/Index/bin:/System/Index/sbin", "LANG": "C"}
+
+
+def usage():
+    sys.stderr.write("usage: gobo-android-keys <user>\n")
+    sys.exit(2)
+
+
+if os.getuid() != 0:
+    sys.stderr.write("gobo-android-keys: must run as root\n")
+    sys.exit(2)
+if len(sys.argv) != 2 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", sys.argv[1]):
+    usage()
+try:
+    UID = pwd.getpwnam(sys.argv[1]).pw_uid
+except KeyError:
+    usage()
+if UID == 0:
+    usage()
+
+
+def keyboards():
+    """event device names whose key capabilities include Tab and Left Shift"""
+    out = []
+    for name in os.listdir("/sys/class/input"):
+        if not re.fullmatch(r"event[0-9]{1,4}", name):
+            continue
+        try:
+            with open("/sys/class/input/%s/device/capabilities/key" % name) as f:
+                words = f.read().split()
+        except OSError:
+            continue
+        if not words:
+            continue
+        try:
+            bits = int("".join(w.rjust(16, "0") for w in words), 16)
+        except ValueError:
+            continue
+        if bits >> TAB & 1 and bits >> LSHIFT & 1:
+            out.append(name)
+    return out
+
+
+class Devices:
+    def __init__(self):
+        self.fds = {}      # fd -> (name, rdev)
+        self.held = {}     # fd -> set of WATCH keys down
+
+    def scan(self):
+        have = {v[1] for v in self.fds.values()}
+        for name in keyboards():
+            path = "/dev/input/" + name
+            try:
+                st = os.stat(path)
+                if not stat.S_ISCHR(st.st_mode) or st.st_rdev in have:
+                    continue
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            except OSError:
+                continue
+            self.fds[fd] = (name, st.st_rdev)
+            self.held[fd] = set()
+
+    def drop(self, fd):
+        self.fds.pop(fd, None)
+        self.held.pop(fd, None)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def down(self, *codes):
+        return any(c in h for h in self.held.values() for c in codes)
+
+
+def active_vt(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    return os.read(fd, 32).decode("ascii", "replace").strip()
+
+
+def locked():
+    """the user's screen lock (xsecurelock) runs"""
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            if os.stat("/proc/" + p).st_uid != UID:
+                continue
+            with open("/proc/%s/comm" % p) as f:
+                if f.read().strip() == "xsecurelock":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def mark_ok():
+    try:
+        st = os.lstat(MARK)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == 0
+
+
+def run(argv):
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=ENV, start_new_session=True)
+
+
+def main():
+    dev = Devices()
+    dev.scan()
+    vtfd = os.open("/sys/class/tty/tty0/active", os.O_RDONLY | os.O_CLOEXEC)
+    vt = active_vt(vtfd)
+    poller = select.poll()
+    poller.register(vtfd, select.POLLPRI | select.POLLERR)
+    polled = set()
+    last_fire = 0.0
+    last_scan = time.monotonic()
+    mark_since = None
+    mark_seen_lock = False
+    children = []
+    while True:
+        for fd in list(polled - set(dev.fds)):
+            try:
+                poller.unregister(fd)
+            except KeyError:
+                pass
+            polled.discard(fd)
+        for fd in set(dev.fds) - polled:
+            poller.register(fd, select.POLLIN)
+            polled.add(fd)
+        marked = mark_ok()
+        events = poller.poll(500 if marked else 2000)
+        children = [c for c in children if c.poll() is None]
+        for fd, ev in events:
+            if fd == vtfd:
+                vt = active_vt(vtfd)
+                if vt == "tty8" and locked():
+                    # the desktop is locked: screen 8 stays out of reach until the unlock
+                    children.append(run([HELPER, "to-desktop"]))
+                continue
+            if ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                dev.drop(fd)
+                continue
+            try:
+                data = os.read(fd, EVENT.size * 64)
+            except BlockingIOError:
+                continue
+            except OSError:
+                dev.drop(fd)          # unplugged
+                continue
+            held = dev.held.get(fd)
+            if held is None:
+                continue
+            for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                _, _, typ, code, value = EVENT.unpack_from(data, off)
+                if typ != EV_KEY or code not in WATCH:
+                    continue
+                if code != TAB:
+                    if value:
+                        held.add(code)
+                    else:
+                        held.discard(code)
+                elif value == 1 and dev.down(LMETA, RMETA) and dev.down(LSHIFT, RSHIFT):
+                    now = time.monotonic()
+                    if now - last_fire > 1.5 and active_vt(vtfd) == "tty8":
+                        last_fire = now
+                        children.append(run([HELPER, "to-desktop", "window"]))
+        now = time.monotonic()
+        if now - last_scan >= 2:
+            last_scan = now
+            dev.scan()
+        # back to Android after the unlock (gobo-sleep took the screen away before sleeping)
+        if marked:
+            if mark_since is None:
+                mark_since, mark_seen_lock = now, False
+            if locked():
+                mark_seen_lock = True
+            elif mark_seen_lock or now - mark_since > 15:
+                try:
+                    os.unlink(MARK)
+                except OSError:
+                    pass
+                mark_since = None
+                if active_vt(vtfd) != "tty8":
+                    children.append(run(["timeout", "10", "chvt", "8"]))
+        else:
+            mark_since = None
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

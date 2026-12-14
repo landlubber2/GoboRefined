@@ -1,0 +1,899 @@
+#!/bin/bash
+# gobo-lane — GoboRefined Rolling Apps manager (pluggable, zero-bloat self-updating app lanes).
+#
+# Standard lane layout (built-in in /Programs/GoboSpin/Current/share/gobo-lanes/<id>/,
+# custom/power-user lanes in /System/Settings/gobo-lanes/<id>/):
+#   lane.conf         pure key=value metadata (never sourced as shell)
+#   signing-key.asc   pinned upstream vendor OpenPGP key (required for type=apt-deb)
+#
+# Usage:
+#   gobo-lane list                                     (any user; tab-separated summary)
+#   gobo-lane status <id>                              (any user; key=value details)
+#   gobo-lane check <id> [--repo-url URL]              (any user; queries upstream)
+#   gobo-lane install <id> [--force] [--repo-url URL]  (root)
+#   gobo-lane update <id> [--force] [--repo-url URL]   (root)
+#   gobo-lane undo <id>                                (root)
+#   gobo-lane remove <id>                              (root)
+#   gobo-lane auto <id> on|off                         (root)
+#   gobo-lane add <dir-or-archive>                     (root; plug in custom lane)
+#   gobo-lane unplug <id>                              (root; unplug custom lane)
+#   gobo-lane reconcile                                (root; boot hook)
+#   gobo-lane auto-run                                 (root; daily background updates)
+set -euo pipefail
+
+export PATH="/System/Index/bin:/System/Index/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+BUILTIN_DIR="/Programs/GoboSpin/Current/share/gobo-lanes"
+CUSTOM_DIR="/System/Settings/gobo-lanes"
+STATE_ROOT="/Data/Variable/lib/gobo-lanes"
+LOCK_DIR="/Data/Variable/run/gobo-lanes"
+LOG_FILE="/Data/Variable/log/gobo-lanes.log"
+
+PGP_VERIFY="/System/Index/bin/gobo-pgp-verify"
+[ -f "$PGP_VERIFY" ] || PGP_VERIFY="/Programs/GoboSpin/Current/bin/gobo-pgp-verify"
+FF_UPDATER="/System/Index/bin/gobo-browser-update"
+[ -x "$FF_UPDATER" ] || FF_UPDATER="/Programs/GoboSpin/Current/bin/gobo-browser-update"
+
+die() { echo "gobo-lane: ERROR: $*" >&2; exit 1; }
+need_root() { [ "$(id -u)" = "0" ] || die "must run as root"; }
+log() {
+   local ts
+   ts="$(date '+%Y-%m-%d %H:%M:%S')"
+   mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+   printf '%s %s\n' "$ts" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+valid_id()   { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9._-]{0,47}$ ]]; }
+valid_prog() { [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+valid_ver()  { [[ "${1:-}" =~ ^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,63}$ ]] && [[ "${1:-}" != *..* ]]; }
+valid_fp()   { [[ "${1:-}" =~ ^[0-9A-Fa-f]{40}$ ]]; }
+valid_rel()  { [ -n "${1:-}" ] && [[ "$1" != /* ]] && [[ "$1" != *..* ]] && [[ "$1" =~ ^[A-Za-z0-9._/@+-]+$ ]]; }
+
+# Safe pure-data parser for lane.conf (never eval/source!)
+conf_get() {
+   local file="$1" key="$2" line val=""
+   while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      case "$line" in
+         ""|\#*) continue ;;
+         "$key="*) val="${line#*=}"; break ;;
+      esac
+   done < "$file"
+   printf '%s' "$val"
+}
+
+# Locate lane directory (custom overrides built-in)
+lane_dir() {
+   local id="$1"
+   valid_id "$id" || return 1
+   if [ -f "$CUSTOM_DIR/$id/lane.conf" ]; then
+      printf '%s' "$CUSTOM_DIR/$id"
+   elif [ -f "$BUILTIN_DIR/$id/lane.conf" ]; then
+      printf '%s' "$BUILTIN_DIR/$id"
+   else
+      return 1
+   fi
+}
+
+lane_origin() {
+   local id="$1"
+   if [ -f "$CUSTOM_DIR/$id/lane.conf" ]; then
+      echo "custom"
+   else
+      echo "builtin"
+   fi
+}
+
+all_lane_ids() {
+   local d id
+   {
+      for d in "$BUILTIN_DIR"/* "$CUSTOM_DIR"/*; do
+         [ -f "$d/lane.conf" ] || continue
+         id=$(basename "$d")
+         valid_id "$id" && echo "$id"
+      done
+   } | sort -u
+}
+
+# Load validated lane metadata into L_* globals
+load_lane() {
+   local id="$1"
+   L_DIR=$(lane_dir "$id") || die "unknown lane: $id"
+   L_CONF="$L_DIR/lane.conf"
+   L_ORIGIN=$(lane_origin "$id")
+   L_ID=$(conf_get "$L_CONF" id)
+   [ "$L_ID" = "$id" ] || die "$L_CONF: id='$L_ID' does not match folder '$id'"
+   L_NAME=$(conf_get "$L_CONF" name); [ -n "$L_NAME" ] || L_NAME="$id"
+   L_SUMMARY=$(conf_get "$L_CONF" summary)
+   L_CATEGORY=$(conf_get "$L_CONF" category); [ -n "$L_CATEGORY" ] || L_CATEGORY="Apps"
+   L_TYPE=$(conf_get "$L_CONF" type)
+   L_BUILTIN=$(conf_get "$L_CONF" builtin); [ -n "$L_BUILTIN" ] || L_BUILTIN="no"
+   L_REMOVABLE=$(conf_get "$L_CONF" removable); [ -n "$L_REMOVABLE" ] || L_REMOVABLE="yes"
+   L_PROGRAM=$(conf_get "$L_CONF" program)
+   L_PROFILE_HINT=$(conf_get "$L_CONF" profile_hint)
+   valid_prog "$L_PROGRAM" || die "$L_CONF: invalid program name '$L_PROGRAM'"
+
+   L_STATE="$STATE_ROOT/$id"
+   L_KEY="$L_DIR/signing-key.asc"
+
+   case "$L_TYPE" in
+      mozilla-esr) ;;
+      apt-deb)
+         L_REPO_URL=$(conf_get "$L_CONF" repo_url)
+         L_DIST=$(conf_get "$L_CONF" dist); [ -n "$L_DIST" ] || L_DIST="stable"
+         L_COMPONENT=$(conf_get "$L_CONF" component); [ -n "$L_COMPONENT" ] || L_COMPONENT="main"
+         L_PACKAGE=$(conf_get "$L_CONF" package)
+         L_ARCH=$(conf_get "$L_CONF" arch); [ -n "$L_ARCH" ] || L_ARCH="amd64"
+         L_PRIMARY_FP=$(conf_get "$L_CONF" primary_fp | tr 'a-f' 'A-F')
+         L_EXTRA_KEY_URL=$(conf_get "$L_CONF" extra_key_url)
+         L_BIN_NAME=$(conf_get "$L_CONF" bin_name)
+         L_BIN_REL=$(conf_get "$L_CONF" bin_rel)
+         L_DESKTOP_REL=$(conf_get "$L_CONF" desktop_rel)
+         L_ICON_REL=$(conf_get "$L_CONF" icon_rel)
+         L_ICON_NAME=$(conf_get "$L_CONF" icon_name); [ -n "$L_ICON_NAME" ] || L_ICON_NAME="$L_BIN_NAME"
+         L_HEALTH_ARGS=$(conf_get "$L_CONF" health_args); [ -n "$L_HEALTH_ARGS" ] || L_HEALTH_ARGS="--version"
+         [[ "$L_REPO_URL" =~ ^https?:// ]] || die "$L_CONF: invalid repo_url"
+         [[ "$L_PACKAGE" =~ ^[a-z0-9][a-z0-9+.-]{0,127}$ ]] || die "$L_CONF: invalid package"
+         valid_fp "$L_PRIMARY_FP" || die "$L_CONF: primary_fp must be 40 hex chars"
+         valid_prog "$L_BIN_NAME" || die "$L_CONF: invalid bin_name"
+         valid_rel "$L_BIN_REL" || die "$L_CONF: invalid bin_rel"
+         [ -z "$L_DESKTOP_REL" ] || valid_rel "$L_DESKTOP_REL" || die "$L_CONF: invalid desktop_rel"
+         [ -z "$L_ICON_REL" ] || valid_rel "$L_ICON_REL" || die "$L_CONF: invalid icon_rel"
+         [[ "$L_HEALTH_ARGS" =~ ^[A-Za-z0-9\ ._:/=-]{1,128}$ ]] || die "$L_CONF: invalid health_args"
+         ;;
+      *) die "$L_CONF: unsupported lane type '$L_TYPE' (supported: mozilla-esr, apt-deb)" ;;
+   esac
+}
+
+# Compare Debian/upstream versions: return 0 if $1 > $2
+ver_gt() {
+   local a="$1" b="$2"
+   [ "$a" != "$b" ] || return 1
+   [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n 1)" = "$a" ]
+}
+
+# --- State helpers for apt-deb lanes -------------------------------------------------------
+
+apt_current_ver() {
+   local p="/Programs/$L_PROGRAM/Current"
+   if [ -L "$p" ]; then
+      local v
+      v=$(readlink "$p" 2>/dev/null || true)
+      if valid_ver "$v" && [ -x "/Programs/$L_PROGRAM/$v/bin/$L_BIN_NAME" ]; then
+         echo "$v"
+         return
+      fi
+   fi
+   echo "none"
+}
+
+apt_auto_setting() {
+   if [ -f "$L_STATE/auto" ]; then
+      local v
+      v=$(head -n 1 "$L_STATE/auto" 2>/dev/null | tr -d '[:space:]')
+      [ "$v" = "off" ] && { echo "off"; return; }
+   fi
+   echo "on"
+}
+
+apt_prev_valid() {
+   [ -f "$L_STATE/prev-version" ] || return 1
+   local pv cur
+   pv=$(head -n 1 "$L_STATE/prev-version" 2>/dev/null | tr -d '[:space:]')
+   cur=$(apt_current_ver)
+   valid_ver "$pv" || return 1
+   [ "$pv" != "$cur" ] || return 1
+   [ -x "/Programs/$L_PROGRAM/$pv/bin/$L_BIN_NAME" ] || return 1
+   echo "$pv"
+}
+
+apt_record_check() {
+   local status="$1" latest="${2:-}"
+   mkdir -p "$L_STATE" 2>/dev/null || return 0
+   chmod 755 "$L_STATE" 2>/dev/null || true
+   {
+      printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M')"
+      printf 'epoch=%s\n' "$(date +%s)"
+      printf 'status=%s\n' "$status"
+      printf 'latest=%s\n' "$latest"
+   } > "$L_STATE/last-check" 2>/dev/null || true
+   chmod 644 "$L_STATE/last-check" 2>/dev/null || true
+}
+
+apt_record_error() {
+   mkdir -p "$L_STATE" 2>/dev/null || return 0
+   printf '%s\n' "$1" > "$L_STATE/last-error" 2>/dev/null || true
+   chmod 644 "$L_STATE/last-error" 2>/dev/null || true
+}
+
+apt_clear_error() {
+   rm -f "$L_STATE/last-error" 2>/dev/null || true
+}
+
+refresh_desktop_caches() {
+   update-desktop-database /System/Index/share/applications >/dev/null 2>&1 || true
+   gtk-update-icon-cache -f -q /System/Index/share/icons/hicolor >/dev/null 2>&1 || true
+}
+
+apt_unlink_program() {
+   find /System/Index -xdev -lname "/Programs/$L_PROGRAM/*" -print0 2>/dev/null | xargs -0 -r rm -f
+   rm -f "/Programs/$L_PROGRAM/Current"
+   refresh_desktop_caches
+}
+
+apt_activate() {
+   local ver="$1"
+   [ -x "/Programs/$L_PROGRAM/$ver/bin/$L_BIN_NAME" ] || die "/Programs/$L_PROGRAM/$ver/bin/$L_BIN_NAME missing"
+   find /System/Index -xdev -lname "/Programs/$L_PROGRAM/*" -print0 2>/dev/null | xargs -0 -r rm -f
+   ln -sfn "$ver" "/Programs/$L_PROGRAM/Current"
+   SymlinkProgram "$L_PROGRAM" "$ver" >/dev/null 2>&1 || true
+   [ -L "/System/Index/bin/$L_BIN_NAME" ] || ln -sfn "/Programs/$L_PROGRAM/$ver/bin/$L_BIN_NAME" "/System/Index/bin/$L_BIN_NAME"
+   refresh_desktop_caches
+}
+
+apt_health_check() {
+   local ver="$1"
+   local bin="/Programs/$L_PROGRAM/$ver/bin/$L_BIN_NAME"
+   [ -x "$bin" ] || return 1
+   local hc_dir rc=0
+   hc_dir=$(mktemp -d /Data/Variable/tmp/gobo-lane-hc.XXXXXX) || return 1
+   chmod 755 "$hc_dir"
+   mkdir -p "$hc_dir/home" "$hc_dir/run"
+   chmod 777 "$hc_dir/home" "$hc_dir/run"
+   # Run health command cleanly (as nobody if available, else current user; clear X11 session vars)
+   local cmd_str="env -u DISPLAY -u XAUTHORITY -u WAYLAND_DISPLAY HOME='$hc_dir/home' XDG_RUNTIME_DIR='$hc_dir/run' timeout 25 '$bin' $L_HEALTH_ARGS"
+   if id -u nobody >/dev/null 2>&1; then
+      su -s /bin/sh nobody -c "$cmd_str" >"$hc_dir/hc.log" 2>&1 || rc=1
+   else
+      sh -c "$cmd_str" >"$hc_dir/hc.log" 2>&1 || rc=1
+   fi
+   if [ "$rc" != "0" ] && [ -s "$hc_dir/hc.log" ]; then
+      tail -n 10 "$hc_dir/hc.log" >&2
+   fi
+   rm -rf --one-file-system -- "$hc_dir"
+   return "$rc"
+}
+
+apt_prune_old() {
+   local cur prev d base
+   cur=$(apt_current_ver)
+   prev=$(apt_prev_valid 2>/dev/null || true)
+   for d in "/Programs/$L_PROGRAM"/*; do
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      base=$(basename "$d")
+      [ "$base" = "Current" ] && continue
+      [ "$base" = "Settings" ] && continue
+      [ "$base" = "$cur" ] && continue
+      [ "$base" = "$prev" ] && continue
+      [[ "$base" == .install-* ]] && continue
+      log "pruning superseded $L_PROGRAM $base"
+      rm -rf --one-file-system -- "$d"
+   done
+}
+
+# Fetch and cryptographically verify Release + Packages, printing:
+#   ver=<version>\nfilename=<pool/...>\nsha256=<hex>\nsize=<bytes>\n
+apt_fetch_metadata() {
+   local repo_url="$1" work="$2"
+   local dist_url="${repo_url%/}/dists/$L_DIST"
+   [ -f "$L_KEY" ] || die "pinned signing key missing: $L_KEY"
+   [ -f "$PGP_VERIFY" ] || die "OpenPGP verifier missing: $PGP_VERIFY"
+
+   curl -fsSL --max-time 30 -o "$work/Release" "$dist_url/Release" || return 1
+   curl -fsSL --max-time 30 -o "$work/Release.gpg" "$dist_url/Release.gpg" || return 1
+
+   local extra_arg=()
+   if [ -n "$L_EXTRA_KEY_URL" ] && [ "$repo_url" = "$L_REPO_URL" ]; then
+      if curl -fsSL --max-time 20 -o "$work/extra.asc" "$L_EXTRA_KEY_URL" 2>/dev/null && [ -s "$work/extra.asc" ]; then
+         extra_arg=(--extra-key "$work/extra.asc")
+      fi
+   fi
+
+   local vout
+   if ! vout=$(python3 -I "$PGP_VERIFY" --primary-fp "$L_PRIMARY_FP" --key "$L_KEY" "${extra_arg[@]}" --sig "$work/Release.gpg" --file "$work/Release" 2>&1); then
+      echo "PGP-FAILED: $vout" >&2
+      return 2
+   fi
+   echo "$vout" >&2
+
+   # Parse Release SHA256 section for $L_COMPONENT/binary-$L_ARCH/Packages(.gz)
+   local pkg_rel_plain="$L_COMPONENT/binary-$L_ARCH/Packages"
+   local pkg_rel_gz="$L_COMPONENT/binary-$L_ARCH/Packages.gz"
+   local exp_sha="" chosen_rel="" is_gz=0
+
+   exp_sha=$(awk -v target="$pkg_rel_plain" '
+      /^SHA256:/ { in_s=1; next }
+      /^[A-Za-z0-9-]+:/ { in_s=0 }
+      in_s && $3 == target { print $1; exit }
+   ' "$work/Release")
+   if [[ "$exp_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      chosen_rel="$pkg_rel_plain"
+   else
+      exp_sha=$(awk -v target="$pkg_rel_gz" '
+         /^SHA256:/ { in_s=1; next }
+         /^[A-Za-z0-9-]+:/ { in_s=0 }
+         in_s && $3 == target { print $1; exit }
+      ' "$work/Release")
+      if [[ "$exp_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+         chosen_rel="$pkg_rel_gz"
+         is_gz=1
+      fi
+   fi
+   [ -n "$chosen_rel" ] || { echo "could not find $pkg_rel_plain or .gz in Release SHA256" >&2; return 1; }
+
+   curl -fsSL --max-time 60 -o "$work/Packages.raw" "$dist_url/$chosen_rel" || return 1
+   local act_sha
+   act_sha=$(sha256sum "$work/Packages.raw" | awk '{ print $1 }')
+   if [ "${act_sha,,}" != "${exp_sha,,}" ]; then
+      echo "SHA256 mismatch on $chosen_rel (expected $exp_sha, got $act_sha)" >&2
+      return 2
+   fi
+   if [ "$is_gz" = "1" ]; then
+      gzip -dc "$work/Packages.raw" > "$work/Packages" || return 1
+   else
+      mv "$work/Packages.raw" "$work/Packages"
+   fi
+
+   # Select highest version stanza for Package: $L_PACKAGE (matching arch or all)
+   python3 - "$work/Packages" "$L_PACKAGE" "$L_ARCH" <<'PY'
+import sys, re
+pkg_path, want_pkg, want_arch = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(pkg_path, "r", encoding="utf-8", errors="replace") as f:
+    text = f.read()
+
+def ver_key(v):
+    return [int(x) if x.isdigit() else x for x in re.findall(r'\d+|[A-Za-z]+', v)]
+
+best = None
+for stanza in re.split(r'\r?\n\r?\n', text.strip()):
+    fields = {}
+    for line in stanza.splitlines():
+        if ':' in line and not line[0].isspace():
+            k, v = line.split(':', 1)
+            fields[k.strip()] = v.strip()
+    if fields.get('Package') != want_pkg:
+        continue
+    arch = fields.get('Architecture', '')
+    if arch not in (want_arch, 'all'):
+        continue
+    ver = fields.get('Version', '')
+    fn = fields.get('Filename', '')
+    sha = fields.get('SHA256', '')
+    if not ver or not fn or not re.fullmatch(r'[0-9a-fA-F]{64}', sha):
+        continue
+    if best is None or ver_key(ver) > ver_key(best['Version']):
+        best = fields
+
+if not best:
+    sys.stderr.write(f"package {want_pkg} ({want_arch}) not found in Packages\n")
+    sys.exit(1)
+
+print(f"ver={best['Version']}")
+print(f"filename={best['Filename']}")
+print(f"sha256={best['SHA256'].lower()}")
+print(f"size={best.get('Size', '0')}")
+PY
+}
+
+# --- Commands per lane type ----------------------------------------------------------------
+
+cmd_status_one() {
+   local id="$1"
+   load_lane "$id"
+   printf 'id=%s\n' "$L_ID"
+   printf 'name=%s\n' "$L_NAME"
+   printf 'summary=%s\n' "$L_SUMMARY"
+   printf 'category=%s\n' "$L_CATEGORY"
+   printf 'type=%s\n' "$L_TYPE"
+   printf 'origin=%s\n' "$L_ORIGIN"
+   printf 'builtin=%s\n' "$L_BUILTIN"
+   printf 'removable=%s\n' "$L_REMOVABLE"
+   printf 'program=%s\n' "$L_PROGRAM"
+   printf 'profile_hint=%s\n' "$L_PROFILE_HINT"
+
+   if [ "$L_TYPE" = "mozilla-esr" ]; then
+      "$FF_UPDATER" status
+      return 0
+   fi
+
+   local cur pv au last_t="" last_s="" last_l="" last_e=""
+   cur=$(apt_current_ver)
+   pv=$(apt_prev_valid 2>/dev/null || true)
+   au=$(apt_auto_setting)
+   if [ -f "$L_STATE/last-check" ]; then
+      last_t=$(sed -n 's/^time=//p' "$L_STATE/last-check" | head -n 1)
+      last_s=$(sed -n 's/^status=//p' "$L_STATE/last-check" | head -n 1)
+      last_l=$(sed -n 's/^latest=//p' "$L_STATE/last-check" | head -n 1)
+   fi
+   [ -f "$L_STATE/last-error" ] && last_e=$(head -n 1 "$L_STATE/last-error")
+   printf 'installed=%s\n' "$cur"
+   printf 'auto=%s\n' "$au"
+   printf 'undo=%s\n' "$pv"
+   printf 'last_check=%s\n' "$last_t"
+   printf 'last_status=%s\n' "$last_s"
+   printf 'latest=%s\n' "$last_l"
+   printf 'last_error=%s\n' "$last_e"
+}
+
+cmd_list() {
+   local id st
+   for id in $(all_lane_ids); do
+      st=$(cmd_status_one "$id" 2>/dev/null) || continue
+      local g
+      g() { printf '%s\n' "$st" | sed -n "s/^$1=//p" | head -n 1; }
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+         "$(g id)" "$(g name)" "$(g summary)" "$(g category)" "$(g type)" "$(g origin)" \
+         "$(g installed)" "$(g latest)" "$(g auto)" "$(g undo)" "$(g last_status)" \
+         "$(g last_check)" "$(g last_error)" "$(g removable)" "$(g profile_hint)"
+   done
+}
+
+cmd_check() {
+   local id="$1"; shift
+   load_lane "$id"
+   if [ "$L_TYPE" = "mozilla-esr" ]; then
+      "$FF_UPDATER" check "$@"
+      return $?
+   fi
+   local repo_url="$L_REPO_URL"
+   while [ $# -gt 0 ]; do
+      case "$1" in
+         --repo-url) repo_url="$2"; shift 2 ;;
+         *) die "check: unknown option '$1'" ;;
+      esac
+   done
+   local cur tmp meta rc=0
+   cur=$(apt_current_ver)
+   tmp=$(mktemp -d /tmp/gobo-lane-chk.XXXXXX) || die "cannot create temp dir"
+   trap 'rm -rf "$tmp"' RETURN
+   meta=$(apt_fetch_metadata "$repo_url" "$tmp" 2>"$tmp/err") || rc=$?
+   if [ "$rc" != "0" ]; then
+      local emsg
+      emsg=$(tail -n 2 "$tmp/err" | tr '\n' ' ')
+      if [ "$rc" = "2" ]; then
+         apt_record_check "bad-signature" ""
+         apt_record_error "Signature verification failed: $emsg"
+         echo "BAD-SIGNATURE $emsg"
+         return 2
+      fi
+      apt_record_check "error" ""
+      echo "CHECK-FAILED could not reach $repo_url ($emsg)"
+      return 1
+   fi
+   local latest vline
+   latest=$(printf '%s\n' "$meta" | sed -n 's/^ver=//p' | head -n 1)
+   vline=$(grep -m1 '^VERIFIED-OK ' "$tmp/err" || true)
+   [ -n "$vline" ] && echo "$vline"
+   if [ "$cur" = "none" ]; then
+      apt_record_check "not-installed" "$latest"
+      apt_clear_error
+      echo "AVAILABLE $latest"
+   elif ! ver_gt "$latest" "$cur"; then
+      apt_record_check "up-to-date" "$latest"
+      apt_clear_error
+      echo "UP-TO-DATE $cur"
+   else
+      apt_record_check "update-available" "$latest"
+      apt_clear_error
+      echo "UPDATE-AVAILABLE $cur -> $latest"
+   fi
+}
+
+cmd_install_or_update() {
+   local verb="$1" id="$2"; shift 2
+   need_root
+   load_lane "$id"
+
+   if [ "$L_TYPE" = "mozilla-esr" ]; then
+      if [ "$verb" = "install" ]; then
+         "$FF_UPDATER" install "$@"
+      else
+         "$FF_UPDATER" update "$@"
+      fi
+      return $?
+   fi
+
+   local force=0 repo_url="$L_REPO_URL"
+   while [ $# -gt 0 ]; do
+      case "$1" in
+         --force)    force=1; shift ;;
+         --repo-url) repo_url="$2"; shift 2 ;;
+         *) die "$verb: unknown option '$1'" ;;
+      esac
+   done
+
+   mkdir -p "$LOCK_DIR" "$L_STATE"
+   exec 9> "$LOCK_DIR/$id.lock"
+   flock -n 9 || die "another operation for lane '$id' is already running"
+
+   local cur
+   cur=$(apt_current_ver)
+
+   # Free disk space check (>= 800 MiB on /Programs)
+   local avail_kb
+   avail_kb=$(df -Pk /Programs | awk 'NR==2 { print $4 }')
+   [ "${avail_kb:-0}" -ge 819200 ] || die "not enough free disk space on /Programs (need at least 800 MB)"
+
+   LANE_TMP=$(mktemp -d /Data/Variable/tmp/gobo-lane.XXXXXX) || die "cannot create temporary folder"
+   LANE_WORK_PROG=""
+   chmod 700 "$LANE_TMP"
+   cleanup_lane() {
+      [ -n "${LANE_TMP:-}" ] && [ -d "${LANE_TMP:-}" ] && rm -rf --one-file-system -- "$LANE_TMP"
+      [ -n "${LANE_WORK_PROG:-}" ] && [ -d "${LANE_WORK_PROG:-}" ] && rm -rf --one-file-system -- "$LANE_WORK_PROG"
+      return 0
+   }
+   trap cleanup_lane EXIT
+
+   echo "Checking $L_NAME ($repo_url) and verifying OpenPGP signature..."
+   local meta rc=0
+   meta=$(apt_fetch_metadata "$repo_url" "$LANE_TMP") || rc=$?
+   if [ "$rc" != "0" ]; then
+      if [ "$rc" = "2" ]; then
+         apt_record_check "bad-signature" ""
+         apt_record_error "OpenPGP/SHA256 verification failed"
+         log "FAILED verification for $id"
+         die "$L_NAME: cryptographic verification FAILED"
+      fi
+      apt_record_check "error" ""
+      die "$L_NAME: could not fetch repository metadata (no internet?)"
+   fi
+
+   local target_ver deb_rel deb_sha
+   target_ver=$(printf '%s\n' "$meta" | sed -n 's/^ver=//p' | head -n 1)
+   deb_rel=$(printf '%s\n' "$meta" | sed -n 's/^filename=//p' | head -n 1)
+   deb_sha=$(printf '%s\n' "$meta" | sed -n 's/^sha256=//p' | head -n 1)
+   valid_ver "$target_ver" || die "invalid upstream version: $target_ver"
+   valid_rel "$deb_rel" || die "invalid upstream package path: $deb_rel"
+
+   if [ "$force" = "0" ] && [ "$cur" != "none" ] && ! ver_gt "$target_ver" "$cur"; then
+      apt_record_check "up-to-date" "$target_ver"
+      apt_clear_error
+      echo "$L_NAME $cur is already up to date (latest: $target_ver)."
+      return 0
+   fi
+
+   echo "Downloading $L_NAME $target_ver ($deb_rel)..."
+   log "$verb started: $id $cur -> $target_ver"
+   curl -fsSL --max-time 600 -o "$LANE_TMP/pkg.deb" "${repo_url%/}/$deb_rel" || die "failed to download $deb_rel"
+
+   echo "Verifying SHA-256 checksum..."
+   local actual_sha
+   actual_sha=$(sha256sum "$LANE_TMP/pkg.deb" | awk '{ print $1 }')
+   if [ "${actual_sha,,}" != "${deb_sha,,}" ]; then
+      apt_record_error "SHA-256 mismatch for $target_ver"
+      log "FAILED SHA-256 mismatch for $id $target_ver"
+      die "SHA-256 checksum mismatch for $deb_rel"
+   fi
+
+   echo "Unpacking $L_NAME $target_ver into /Programs/$L_PROGRAM/$target_ver..."
+   mkdir -p "$LANE_TMP/deb"
+   (cd "$LANE_TMP/deb" && ar x "$LANE_TMP/pkg.deb") || die "failed to extract .deb archive"
+   local data_tar=""
+   for f in "$LANE_TMP/deb"/data.tar.*; do
+      [ -f "$f" ] && { data_tar="$f"; break; }
+   done
+   [ -n "$data_tar" ] || die ".deb archive contains no data.tar.*"
+
+   mkdir -p "/Programs/$L_PROGRAM"
+   LANE_WORK_PROG=$(mktemp -d "/Programs/$L_PROGRAM/.install-XXXXXX") || die "cannot create install directory"
+   chmod 755 "$LANE_WORK_PROG"
+   mkdir -p "$LANE_WORK_PROG/payload" "$LANE_WORK_PROG/bin" "$LANE_WORK_PROG/Resources" \
+            "$LANE_WORK_PROG/share/applications" "$LANE_WORK_PROG/share/icons/hicolor/128x128/apps"
+
+   case "$data_tar" in
+      *.tar.zst) zstd -dc "$data_tar" | tar xf - -C "$LANE_WORK_PROG/payload" --no-same-owner ;;
+      *)         tar xf "$data_tar" -C "$LANE_WORK_PROG/payload" --no-same-owner ;;
+   esac || die "failed to unpack $data_tar"
+
+   [ -e "$LANE_WORK_PROG/payload/$L_BIN_REL" ] || die "expected binary '$L_BIN_REL' not found in package"
+   chmod 755 "$LANE_WORK_PROG/payload/$L_BIN_REL" 2>/dev/null || true
+
+   # Write clean launcher wrapper
+   cat > "$LANE_WORK_PROG/bin/$L_BIN_NAME" <<WRAP
+#!/bin/sh
+exec "/Programs/$L_PROGRAM/$target_ver/payload/$L_BIN_REL" "\$@"
+WRAP
+   chmod 755 "$LANE_WORK_PROG/bin/$L_BIN_NAME"
+
+   # Google Chrome's own frame for new profiles: tabs in the top row, no title bar above them
+   # (0.11.6 chose the system title bar because AwesomeWM 4.3 ignored the frame's move/resize
+   # requests; 0.11.7 handles them: gobo-wm-moveresize + rc.lua).
+   if [ "$L_ID" = "google-chrome" ] && [ -d "$LANE_WORK_PROG/payload/opt/google/chrome" ]; then
+      printf '{"browser":{"custom_chrome_frame":true}}\n' > "$LANE_WORK_PROG/payload/opt/google/chrome/initial_preferences"
+      chmod 644 "$LANE_WORK_PROG/payload/opt/google/chrome/initial_preferences"
+   fi
+
+   # Desktop entry (rewrite Exec= paths to /System/Index/bin/$L_BIN_NAME)
+   if [ -n "$L_DESKTOP_REL" ] && [ -f "$LANE_WORK_PROG/payload/$L_DESKTOP_REL" ]; then
+      sed -E \
+         -e "s|^Exec=/usr/bin/[^[:space:]]+|Exec=/System/Index/bin/$L_BIN_NAME|g" \
+         -e "s|^Exec=/opt/[^[:space:]]+|Exec=/System/Index/bin/$L_BIN_NAME|g" \
+         -e "s|^TryExec=.*|TryExec=/System/Index/bin/$L_BIN_NAME|g" \
+         "$LANE_WORK_PROG/payload/$L_DESKTOP_REL" > "$LANE_WORK_PROG/share/applications/$L_ID.desktop"
+      if [ -n "$L_ICON_NAME" ]; then
+         sed -i -E "s|^Icon=.*|Icon=$L_ICON_NAME|g" "$LANE_WORK_PROG/share/applications/$L_ID.desktop"
+      fi
+   else
+      cat > "$LANE_WORK_PROG/share/applications/$L_ID.desktop" <<DESK
+[Desktop Entry]
+Type=Application
+Name=$L_NAME
+Comment=$L_SUMMARY
+Exec=/System/Index/bin/$L_BIN_NAME %U
+Icon=$L_ICON_NAME
+Terminal=false
+Categories=Network;WebBrowser;
+DESK
+   fi
+   chmod 644 "$LANE_WORK_PROG/share/applications/$L_ID.desktop"
+
+   # Icons (copy hicolor tree if shipped, plus explicit icon_rel fallback)
+   if [ -d "$LANE_WORK_PROG/payload/usr/share/icons/hicolor" ]; then
+      cp -a "$LANE_WORK_PROG/payload/usr/share/icons/hicolor/." "$LANE_WORK_PROG/share/icons/hicolor/" 2>/dev/null || true
+   fi
+   if [ -n "$L_ICON_REL" ] && [ -f "$LANE_WORK_PROG/payload/$L_ICON_REL" ]; then
+      local ext="${L_ICON_REL##*.}" idir sz
+      cp -f "$LANE_WORK_PROG/payload/$L_ICON_REL" "$LANE_WORK_PROG/share/icons/hicolor/128x128/apps/$L_ICON_NAME.$ext"
+      # Also copy 48/256 product logos if adjacent (Chrome ships product_logo_{48,128,256}.png)
+      idir=$(dirname "$LANE_WORK_PROG/payload/$L_ICON_REL")
+      for sz in 48 256; do
+         if [ -f "$idir/product_logo_${sz}.png" ]; then
+            mkdir -p "$LANE_WORK_PROG/share/icons/hicolor/${sz}x${sz}/apps"
+            cp -f "$idir/product_logo_${sz}.png" "$LANE_WORK_PROG/share/icons/hicolor/${sz}x${sz}/apps/$L_ICON_NAME.png"
+         fi
+      done
+   fi
+
+   echo x86_64 > "$LANE_WORK_PROG/Resources/Architecture"
+   printf '[Name] %s\n[Summary] %s %s (managed by gobo-lane %s)\n' "$L_PROGRAM" "$L_NAME" "$target_ver" "$L_ID" > "$LANE_WORK_PROG/Resources/Description"
+
+   chown -R root:root "$LANE_WORK_PROG"
+   # Vendor .deb tarballs (including Google Chrome) sometimes set ./ to 0750; ensure world-readable/traversable
+   chmod 755 "$LANE_WORK_PROG" "$LANE_WORK_PROG/payload"
+   chmod -R a+rX,go-w "$LANE_WORK_PROG"
+   # Ensure Chromium/Electron chrome-sandbox keeps 4755 root:root if present
+   find "$LANE_WORK_PROG/payload" -maxdepth 4 -type f -name 'chrome-sandbox' -exec chown root:root {} \; -exec chmod 4755 {} \; 2>/dev/null || true
+
+   local target_dir="/Programs/$L_PROGRAM/$target_ver"
+   if [ -d "$target_dir" ] && [ "$force" = "1" ]; then
+      rm -rf --one-file-system -- "$target_dir"
+   fi
+   [ ! -e "$target_dir" ] || die "/Programs/$L_PROGRAM/$target_ver already exists"
+   mv -T -- "$LANE_WORK_PROG" "$target_dir"
+   LANE_WORK_PROG=""
+
+   echo "Activating $L_NAME $target_ver and running startup health check..."
+   apt_activate "$target_ver"
+   if ! apt_health_check "$target_ver"; then
+      echo "Health check FAILED — rolling back $L_NAME..." >&2
+      log "health check FAILED for $id $target_ver — rolling back to $cur"
+      apt_record_error "$L_NAME $target_ver failed startup health check"
+      if [ "$cur" != "none" ] && [ -x "/Programs/$L_PROGRAM/$cur/bin/$L_BIN_NAME" ]; then
+         apt_activate "$cur"
+      else
+         apt_unlink_program
+      fi
+      rm -rf --one-file-system -- "$target_dir"
+      die "$L_NAME $target_ver failed startup health check and was rolled back"
+   fi
+
+   if [ "$cur" != "none" ] && [ "$cur" != "$target_ver" ]; then
+      printf '%s\n' "$cur" > "$L_STATE/prev-version"
+      chmod 644 "$L_STATE/prev-version"
+   fi
+   apt_record_check "up-to-date" "$target_ver"
+   apt_clear_error
+   apt_prune_old
+   if [ "$cur" = "none" ]; then
+      log "INSTALLED-OK $id $target_ver"
+      echo "INSTALLED-OK $L_NAME $target_ver"
+   else
+      log "UPDATED-OK $id $cur -> $target_ver"
+      echo "UPDATED-OK $L_NAME $cur -> $target_ver"
+   fi
+}
+
+cmd_undo() {
+   local id="$1"
+   need_root
+   load_lane "$id"
+   if [ "$L_TYPE" = "mozilla-esr" ]; then
+      "$FF_UPDATER" undo
+      return $?
+   fi
+   mkdir -p "$LOCK_DIR" "$L_STATE"
+   exec 9> "$LOCK_DIR/$id.lock"
+   flock -n 9 || die "another operation for lane '$id' is already running"
+
+   local cur pv
+   cur=$(apt_current_ver)
+   pv=$(apt_prev_valid) || die "no previous version of $L_NAME available to undo to"
+   echo "Switching $L_NAME back from $cur to $pv..."
+   apt_activate "$pv"
+   printf '%s\n' "$cur" > "$L_STATE/prev-version"
+   chmod 644 "$L_STATE/prev-version"
+   apt_clear_error
+   log "UNDONE $id $cur -> $pv"
+   echo "UNDONE $L_NAME $cur -> $pv"
+}
+
+cmd_remove() {
+   local id="$1"
+   need_root
+   load_lane "$id"
+   [ "$L_REMOVABLE" = "yes" ] || die "lane '$id' cannot be removed"
+   if [ "$L_TYPE" = "mozilla-esr" ]; then
+      "$FF_UPDATER" remove
+      return $?
+   fi
+   mkdir -p "$LOCK_DIR" "$L_STATE"
+   exec 9> "$LOCK_DIR/$id.lock"
+   flock -n 9 || die "another operation for lane '$id' is already running"
+
+   echo "Removing $L_NAME (/Programs/$L_PROGRAM)..."
+   apt_unlink_program
+   if [ -d "/Programs/$L_PROGRAM" ]; then
+      rm -rf --one-file-system -- "/Programs/$L_PROGRAM"
+   fi
+   rm -f "$L_STATE/prev-version" "$L_STATE/last-error"
+   apt_record_check "not-installed" ""
+   log "REMOVED $id"
+   if [ -n "$L_PROFILE_HINT" ]; then
+      echo "REMOVED $L_NAME (your personal data in $L_PROFILE_HINT is kept)."
+   else
+      echo "REMOVED $L_NAME."
+   fi
+}
+
+cmd_auto() {
+   local id="$1" val="$2"
+   need_root
+   load_lane "$id"
+   if [ "$L_TYPE" = "mozilla-esr" ]; then
+      "$FF_UPDATER" auto "$val"
+      return $?
+   fi
+   case "$val" in
+      on|off)
+         mkdir -p "$L_STATE"
+         chmod 755 "$L_STATE"
+         printf '%s\n' "$val" > "$L_STATE/auto"
+         chmod 644 "$L_STATE/auto"
+         log "auto-update for $id set to $val"
+         echo "auto=$val" ;;
+      *) die "say on or off" ;;
+   esac
+}
+
+cmd_add() {
+   local src="$1"
+   need_root
+   [ -e "$src" ] || die "not found: $src"
+
+   local tmp
+   tmp=$(mktemp -d /tmp/gobo-lane-add.XXXXXX) || die "cannot create temp dir"
+   trap 'rm -rf "$tmp"' RETURN
+
+   local src_dir=""
+   if [ -d "$src" ]; then
+      src_dir="$src"
+   else
+      mkdir -p "$tmp/unp"
+      case "$src" in
+         *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar) tar xf "$src" -C "$tmp/unp" --no-same-owner || die "could not unpack $src" ;;
+         *.zip) unzip -q "$src" -d "$tmp/unp" || die "could not unzip $src" ;;
+         *) die "add expects a lane folder or archive (.tar.gz/.tgz/.tar.xz/.zip)" ;;
+      esac
+      local found
+      found=$(find "$tmp/unp" -maxdepth 2 -type f -name 'lane.conf' | head -n 1)
+      [ -n "$found" ] || die "no lane.conf found inside $src"
+      src_dir=$(dirname "$found")
+   fi
+
+   [ -f "$src_dir/lane.conf" ] || die "lane.conf missing in $src_dir"
+   local id type
+   id=$(conf_get "$src_dir/lane.conf" id)
+   type=$(conf_get "$src_dir/lane.conf" type)
+   valid_id "$id" || die "invalid lane id '$id' in lane.conf"
+   [ "$type" = "apt-deb" ] || die "custom lanes must use declarative type=apt-deb (got '$type')"
+   [ -f "$src_dir/signing-key.asc" ] || die "custom apt-deb lane must include signing-key.asc"
+
+   # Stage into a validation directory and test with load_lane
+   mkdir -p "$CUSTOM_DIR"
+   local dst="$CUSTOM_DIR/$id"
+   local stage="$tmp/stage/$id"
+   mkdir -p "$stage"
+   cp -f "$src_dir/lane.conf" "$stage/lane.conf"
+   cp -f "$src_dir/signing-key.asc" "$stage/signing-key.asc"
+   chmod 755 "$stage"
+   chmod 644 "$stage/lane.conf" "$stage/signing-key.asc"
+
+   # Validate fields strictly before installing into CUSTOM_DIR
+   local save_custom="$CUSTOM_DIR"
+   CUSTOM_DIR="$tmp/stage"
+   load_lane "$id"
+   CUSTOM_DIR="$save_custom"
+
+   rm -rf --one-file-system -- "$dst"
+   mkdir -p "$dst"
+   cp -f "$stage/lane.conf" "$dst/lane.conf"
+   cp -f "$stage/signing-key.asc" "$dst/signing-key.asc"
+   chown -R root:root "$dst"
+   chmod 755 "$dst"
+   chmod 644 "$dst/lane.conf" "$dst/signing-key.asc"
+   log "ADDED custom lane $id ($L_NAME)"
+   echo "ADDED-LANE $id ($L_NAME)"
+}
+
+cmd_unplug() {
+   local id="$1"
+   need_root
+   valid_id "$id" || die "invalid lane id: $id"
+   [ -f "$CUSTOM_DIR/$id/lane.conf" ] || die "'$id' is not a custom lane (built-in lanes cannot be unplugged)"
+   load_lane "$id"
+   local cur
+   cur=$(apt_current_ver)
+   [ "$cur" = "none" ] || die "remove $L_NAME first before unplugging lane '$id'"
+   rm -rf --one-file-system -- "$CUSTOM_DIR/$id" "$STATE_ROOT/$id"
+   log "UNPLUGGED custom lane $id"
+   echo "UNPLUGGED-LANE $id"
+}
+
+cmd_reconcile() {
+   need_root
+   local id cur
+   for id in $(all_lane_ids); do
+      load_lane "$id" || continue
+      if [ "$L_TYPE" = "mozilla-esr" ]; then
+         "$FF_UPDATER" reconcile >/dev/null 2>&1 || true
+      elif [ "$L_TYPE" = "apt-deb" ]; then
+         cur=$(apt_current_ver)
+         if [ "$cur" != "none" ] && [ ! -L "/System/Index/bin/$L_BIN_NAME" ]; then
+            log "reconcile: restoring /System/Index links for $L_PROGRAM $cur"
+            apt_activate "$cur" >/dev/null 2>&1 || true
+         fi
+      fi
+   done
+}
+
+cmd_auto_run() {
+   need_root
+   local id cur
+   for id in $(all_lane_ids); do
+      load_lane "$id" || continue
+      if [ "$L_TYPE" = "mozilla-esr" ]; then
+         "$FF_UPDATER" auto-run >/dev/null 2>&1 || true
+      elif [ "$L_TYPE" = "apt-deb" ]; then
+         cur=$(apt_current_ver)
+         [ "$cur" != "none" ] || continue          # uninstalled lanes do zero background work
+         [ "$(apt_auto_setting)" = "on" ] || continue
+         if [ -f "$L_STATE/last-check" ]; then
+            local last_ep now_ep
+            last_ep=$(sed -n 's/^epoch=//p' "$L_STATE/last-check" | head -n 1)
+            now_ep=$(date +%s)
+            if [[ "$last_ep" =~ ^[0-9]+$ ]] && [ $((now_ep - last_ep)) -lt 72000 ]; then
+               continue
+            fi
+         fi
+         cmd_install_or_update update "$id" >/dev/null 2>&1 || true
+      fi
+   done
+}
+
+[ $# -ge 1 ] || die "usage: gobo-lane list|status|check|install|update|undo|remove|auto|add|unplug|reconcile|auto-run ..."
+CMD="$1"; shift
+case "$CMD" in
+   list)      cmd_list ;;
+   status)    [ $# -ge 1 ] || die "usage: gobo-lane status <id>"; cmd_status_one "$1" ;;
+   check)     [ $# -ge 1 ] || die "usage: gobo-lane check <id> [--repo-url URL]"; cmd_check "$@" ;;
+   install)   [ $# -ge 1 ] || die "usage: gobo-lane install <id> [--force] [--repo-url URL]"; cmd_install_or_update install "$@" ;;
+   update)    [ $# -ge 1 ] || die "usage: gobo-lane update <id> [--force] [--repo-url URL]"; cmd_install_or_update update "$@" ;;
+   undo)      [ $# -ge 1 ] || die "usage: gobo-lane undo <id>"; cmd_undo "$1" ;;
+   remove)    [ $# -ge 1 ] || die "usage: gobo-lane remove <id>"; cmd_remove "$1" ;;
+   auto)      [ $# -eq 2 ] || die "usage: gobo-lane auto <id> on|off"; cmd_auto "$1" "$2" ;;
+   add)       [ $# -eq 1 ] || die "usage: gobo-lane add <dir-or-archive>"; cmd_add "$1" ;;
+   unplug)    [ $# -eq 1 ] || die "usage: gobo-lane unplug <id>"; cmd_unplug "$1" ;;
+   reconcile) cmd_reconcile ;;
+   auto-run)  cmd_auto_run ;;
+   *)         die "unknown command: $CMD" ;;
+esac

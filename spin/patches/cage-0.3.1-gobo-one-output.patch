@@ -1,0 +1,185 @@
+--- a/output.c	2026-12-01 15:35:42.749773700 +0100
++++ b/output.c	2026-12-01 15:36:08.136277800 +0100
+@@ -13,11 +13,15 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <unistd.h>
+ #include <wayland-server-core.h>
+ #include <wlr/backend.h>
+ #include <wlr/backend/wayland.h>
+ #include <wlr/config.h>
++#if WLR_HAS_DRM_BACKEND
++#include <wlr/backend/drm.h>
++#endif
+ #if WLR_HAS_X11_BACKEND
+ #include <wlr/backend/x11.h>
+ #endif
+@@ -132,6 +136,129 @@
+ 	output_layout_remove(output);
+ }
+ 
++/* GoboRefined (spin/patches/cage-0.3.1-gobo-one-output.patch): with GOBO_CAGE_OUTPUT set ("auto" or a DRM
++ * connector name such as eDP-1 or DP-3), Cage uses exactly ONE output of the DRM backend: the named one, else
++ * the built-in panel (eDP, LVDS, DSI), else the one connected first. Every other output stays disabled (dark).
++ * The choice is made again whenever an output comes or goes: a monitor that is not the chosen one changes
++ * nothing; when the chosen one goes, the best remaining one takes over; the named one gets it back when it
++ * returns. Outputs of other backends (Cage as a window: X11, Wayland) are not affected. */
++static const char *
++gobo_wanted_output(void)
++{
++	const char *v = getenv("GOBO_CAGE_OUTPUT");
++	return (v != NULL && v[0] != '\0') ? v : NULL;
++}
++
++static bool
++gobo_managed(struct cg_output *output)
++{
++#if WLR_HAS_DRM_BACKEND
++	return gobo_wanted_output() != NULL && wlr_output_is_drm(output->wlr_output);
++#else
++	return false;
++#endif
++}
++
++static int
++gobo_rank(struct cg_output *output)
++{
++	const char *want = gobo_wanted_output();
++	const char *name = output->wlr_output->name;
++	if (want != NULL && strcmp(want, "auto") != 0 && strcmp(name, want) == 0) {
++		return 2;
++	}
++	if (strncmp(name, "eDP", 3) == 0 || strncmp(name, "LVDS", 4) == 0 || strncmp(name, "DSI", 3) == 0) {
++		return 1;
++	}
++	return 0;
++}
++
++/* the highest rank wins; on equal rank the output connected first (new outputs are inserted at the head of
++ * server->outputs, so walking it the older one comes later and wins the tie) */
++static struct cg_output *
++gobo_choose(struct cg_server *server, struct cg_output *skip)
++{
++	struct cg_output *best = NULL, *output;
++	wl_list_for_each (output, &server->outputs, link) {
++		if (output == skip || !gobo_managed(output)) {
++			continue;
++		}
++		if (best == NULL || gobo_rank(output) >= gobo_rank(best)) {
++			best = output;
++		}
++	}
++	return best;
++}
++
++static void
++gobo_enable_state(struct wlr_output *wlr_output, struct wlr_output_state *state)
++{
++	wlr_output_state_set_enabled(state, true);
++	if (wl_list_empty(&wlr_output->modes)) {
++		return;
++	}
++	struct wlr_output_mode *preferred_mode = wlr_output_preferred_mode(wlr_output);
++	if (preferred_mode) {
++		wlr_output_state_set_mode(state, preferred_mode);
++	}
++	if (!wlr_output_test_state(wlr_output, state)) {
++		struct wlr_output_mode *mode;
++		wl_list_for_each (mode, &wlr_output->modes, link) {
++			if (mode == preferred_mode) {
++				continue;
++			}
++			wlr_output_state_set_mode(state, mode);
++			if (wlr_output_test_state(wlr_output, state)) {
++				break;
++			}
++		}
++	}
++}
++
++static void output_disable(struct cg_output *output);
++
++/* disable every managed output but the chosen one, then enable the chosen one (if it is not yet); an output
++ * that cannot be enabled is skipped and the next best one is tried */
++static void
++gobo_apply(struct cg_server *server)
++{
++	struct cg_output *skip = NULL;
++	for (int tries = 0; tries < 8; tries++) {
++		struct cg_output *chosen = gobo_choose(server, skip);
++		struct cg_output *output;
++		wl_list_for_each (output, &server->outputs, link) {
++			if (output == chosen || !gobo_managed(output)) {
++				continue;
++			}
++			if (output->wlr_output->enabled) {
++				wlr_log(WLR_INFO, "gobo: output %s not used (one output only)", output->wlr_output->name);
++				output_disable(output);
++			} else {
++				output_layout_remove(output);
++			}
++		}
++		if (chosen == NULL) {
++			wlr_log(WLR_INFO, "gobo: no output to use");
++			return;
++		}
++		if (chosen->wlr_output->enabled && wlr_output_layout_get(server->output_layout, chosen->wlr_output)) {
++			return;
++		}
++		struct wlr_output_state state;
++		wlr_output_state_init(&state);
++		gobo_enable_state(chosen->wlr_output, &state);
++		bool ok = wlr_output_commit_state(chosen->wlr_output, &state);
++		wlr_output_state_finish(&state);
++		if (ok) {
++			output_layout_add_auto(chosen);
++			wlr_log(WLR_INFO, "gobo: using output %s (wanted: %s)", chosen->wlr_output->name, gobo_wanted_output());
++			return;
++		}
++		wlr_log(WLR_ERROR, "gobo: could not enable output %s, trying another one", chosen->wlr_output->name);
++		skip = chosen;
++	}
++}
++
+ static void
+ handle_output_frame(struct wl_listener *listener, void *data)
+ {
+@@ -202,6 +329,10 @@
+ {
+ 	struct cg_server *server = output->server;
+ 	bool was_nested_output = is_nested_output(output);
++	bool was_gobo_managed = gobo_managed(output);
++	if (was_gobo_managed) {
++		wlr_log(WLR_INFO, "gobo: output %s is gone", output->wlr_output->name);
++	}
+ 
+ 	output->wlr_output->data = NULL;
+ 
+@@ -217,6 +348,9 @@
+ 
+ 	if (wl_list_empty(&server->outputs) && was_nested_output) {
+ 		server_terminate(server);
++	} else if (was_gobo_managed) {
++		gobo_apply(server);
++		view_position_all(server);
+ 	} else if (server->output_mode == CAGE_MULTI_OUTPUT_MODE_LAST && !wl_list_empty(&server->outputs)) {
+ 		struct cg_output *prev = wl_container_of(server->outputs.next, prev, link);
+ 		output_enable(prev);
+@@ -311,6 +445,15 @@
+ 			wlr_output->scale);
+ 	}
+ 
++	if (gobo_managed(output)) {
++		wlr_output_state_finish(&state);
++		wlr_log(WLR_INFO, "gobo: new output %s", wlr_output->name);
++		gobo_apply(server);
++		view_position_all(output->server);
++		update_output_manager_config(output->server);
++		return;
++	}
++
+ 	wlr_log(WLR_DEBUG, "Enabling new output %s", wlr_output->name);
+ 	if (wlr_output_commit_state(wlr_output, &state)) {
+ 		output_layout_add_auto(output);

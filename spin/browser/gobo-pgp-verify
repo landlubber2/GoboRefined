@@ -32,12 +32,18 @@ HASH_ALGS = {
 }
 
 
-def dearmor(text):
-    lines = text.splitlines()
+def dearmor_blocks(raw_bytes):
+    """Return a list of decoded OpenPGP packet buffers (handles raw binary or multi-block ASCII armor)."""
+    if b"-----BEGIN PGP " not in raw_bytes:
+        if not raw_bytes:
+            raise ValueError("empty PGP input")
+        return [raw_bytes]
+    text = raw_bytes.decode("utf-8", errors="replace")
+    blocks = []
     in_body = False
     after_blank = False
     b64_lines = []
-    for raw in lines:
+    for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("-----BEGIN PGP "):
             in_body = True
@@ -45,7 +51,12 @@ def dearmor(text):
             b64_lines = []
             continue
         if line.startswith("-----END PGP "):
-            break
+            if b64_lines:
+                blocks.append(base64.b64decode("".join(b64_lines)))
+            in_body = False
+            after_blank = False
+            b64_lines = []
+            continue
         if not in_body:
             continue
         if not after_blank:
@@ -53,12 +64,12 @@ def dearmor(text):
                 after_blank = True
             continue
         if line.startswith("="):  # CRC24 footer
-            break
+            continue
         if line:
             b64_lines.append(line)
-    if not b64_lines:
+    if not blocks:
         raise ValueError("no ASCII-armored PGP block found")
-    return base64.b64decode("".join(b64_lines))
+    return blocks
 
 
 def parse_packets(data):
@@ -289,25 +300,30 @@ def load_trusted_keys(key_paths, expected_primary_fp, now):
     subkeys = {}  # fp -> {pub, bound_created, expire_at, revoked}
 
     for idx, kp in enumerate(key_paths):
-        with open(kp, "r", encoding="utf-8", errors="replace") as f:
-            raw = dearmor(f.read())
-        pkts = parse_packets(raw)
+        with open(kp, "rb") as f:
+            blocks = dearmor_blocks(f.read())
+        pkts = []
+        for blk in blocks:
+            pkts.extend(parse_packets(blk))
         cur_primary = None
         cur_sub = None
         for ptag, body in pkts:
             if ptag == 6:  # Public-Key (primary)
                 pub = parse_rsa_pubkey(body)
                 if not pub:
+                    cur_primary = None
+                    cur_sub = None
                     continue
                 if pub["fp"] != expected_primary_fp:
-                    if idx == 0:
-                        raise ValueError(f"pinned key primary fp {pub['fp']} != expected {expected_primary_fp}")
-                    # Ignore extra key blocks that do not match the pinned primary key
+                    # Ignore unrelated primary keys in multi-key vendor keyrings;
+                    # we still require expected_primary_fp to be present in key_paths[0].
                     cur_primary = None
                     cur_sub = None
                     continue
                 cur_primary = pub
                 if primary is None:
+                    if idx != 0:
+                        continue
                     primary = pub
                 cur_sub = None
             elif ptag == 14:  # Public-Subkey
@@ -371,16 +387,18 @@ def main():
     key_paths = [args.key] + [p for p in args.extra_key if p and os.path.isfile(p)]
     try:
         primary, candidates = load_trusted_keys(key_paths, primary_fp, now)
-        with open(args.sig, "r", encoding="utf-8", errors="replace") as f:
-            sig_pkts = parse_packets(dearmor(f.read()))
+        with open(args.sig, "rb") as f:
+            sig_pkts = []
+            for blk in dearmor_blocks(f.read()):
+                sig_pkts.extend(parse_packets(blk))
     except Exception as e:
         sys.stderr.write(f"gobo-pgp-verify: parse error: {e}\n")
         return 1
 
     sigs = [parse_v4_sig(body) for ptag, body in sig_pkts if ptag == 2]
-    sigs = [s for s in sigs if s and s["sigtype"] == 0x00]
+    sigs = [s for s in sigs if s and s["sigtype"] in (0x00, 0x01)]
     if not sigs:
-        sys.stderr.write("gobo-pgp-verify: no v4 binary document signature packet found\n")
+        sys.stderr.write("gobo-pgp-verify: no v4 document signature packet found\n")
         return 1
 
     for sig in sigs:
@@ -391,13 +409,25 @@ def main():
                 continue
             if sig["issuer_keyid"] and sig["issuer_keyid"] != pub["keyid"]:
                 continue
-            def feed_file(h):
-                with open(args.file, "rb") as fp:
-                    while True:
-                        chunk = fp.read(65536)
-                        if not chunk:
-                            break
-                        h.update(chunk)
+            def feed_file(h, st=sig["sigtype"]):
+                if st == 0x01:
+                    # RFC 4880 §5.2.1 canonical text: strip trailing spaces/tabs per line, normalize CRLF
+                    with open(args.file, "rb") as fp:
+                        data = fp.read()
+                    lines = data.splitlines(True)
+                    for ln in lines:
+                        has_eol = ln.endswith(b"\n") or ln.endswith(b"\r")
+                        core = ln.rstrip(b"\r\n").rstrip(b" \t")
+                        h.update(core)
+                        if has_eol:
+                            h.update(b"\r\n")
+                else:
+                    with open(args.file, "rb") as fp:
+                        while True:
+                            chunk = fp.read(65536)
+                            if not chunk:
+                                break
+                            h.update(chunk)
             if openssl_verify_rsa(pub, sig, feed_file, allow_sha1=False):
                 alg_name = HASH_ALGS[sig["hashalg"]][0]
                 print(f"VERIFIED-OK primary={primary['fp']} signer={pub['fp']} hash={alg_name}")

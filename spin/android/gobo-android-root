@@ -1,0 +1,62 @@
+#!/bin/bash
+# gobo-android-helper (GoboRefined 0.13.1, installed as /System/Index/bin/gobo-android-helper): the root part of
+# Android for the desktop, run through "sudo -A" by gobo-android (the user command). Strict arguments only; then
+# the system copy's own script (/Programs/GoboSpin/Current/share/gobo-android/bin/gobo-android) does the work for
+# the user who ran sudo (SUDO_USER). sudoers (gobo-make-system, build-iso.sh): everything here without a
+# password except "remove" (it deletes Android's data).
+#   start [gpu|sw] [--window MONITOR]   stop   status   switch   move screen8|none|MONITOR   space
+#   apps list | apps install FILE.apk [FILE.obb...] | apps install FILE.xapk | apps install PACKAGE | apps uninstall PACKAGE
+#   fdroid install
+#   update   remove   report   pause   resume (0.13.1 stage 4c: Safe FPS)
+set -u
+PATH=/System/Index/bin:/System/Index/sbin
+export PATH
+die() { echo "gobo-android-helper: $*" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || die "run it through sudo (the command gobo-android does)"
+case "${SUDO_USER:-}" in ''|root) die "run it with sudo from your own account" ;; esac
+T=/Programs/GoboSpin/Current/share/gobo-android
+[ -x "$T/bin/gobo-android" ] || die "Android is not part of this system ($T is missing)"
+MON='^[A-Za-z][A-Za-z0-9_-]{0,31}$'
+PKG='^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$'
+case "${1:-}" in
+   start)
+      shift
+      a=()
+      if [ "${1:-}" = gpu ] || [ "${1:-}" = sw ]; then a+=("$1"); shift; fi
+      if [ $# -gt 0 ]
+      then [ $# -eq 2 ] && [ "$1" = --window ] && [[ "$2" =~ $MON ]] || die "start [gpu|sw] [--window MONITOR]"
+         a+=(--window "$2")
+      fi
+      exec "$T/bin/gobo-android" start "${a[@]}" ;;
+   stop|status|switch|space|update|remove|pause|resume)
+      [ $# -eq 1 ] || die "usage: $1"
+      exec "$T/bin/gobo-android" "$1" ;;
+   report)
+      [ $# -eq 1 ] || die "usage: report"
+      exec "$T/bin/gobo-android-report" ;;
+   move)
+      [ $# -eq 2 ] && [[ "$2" =~ $MON ]] || die "usage: move screen8|none|MONITOR"
+      exec "$T/bin/gobo-android" move "$2" ;;
+   apps)
+      case "${2:-}:$#" in
+         list:2) ;;
+         uninstall:3) [[ "$3" =~ $PKG ]] || die "not a package name: $3" ;;
+         install:3)
+            if [[ "$3" == /* ]]
+            then [[ "$3" =~ ^/[^[:cntrl:]]+\.([Aa][Pp][Kk]|[Xx][Aa][Pp][Kk])$ ]] || die "not an .apk or .xapk file: $3"
+            else [[ "$3" =~ $PKG ]] || die "not a package name: $3"
+            fi ;;
+         # 0.13.2: an .apk with its expansion files (at most 8 .obb, full paths; read as the user by gobo-android)
+         install:[4-9]|install:1[01])
+            [[ "$3" =~ ^/[^[:cntrl:]]+\.[Aa][Pp][Kk]$ ]] || die "not an .apk file: $3"
+            for o in "${@:4}"
+            do [[ "$o" =~ ^/[^[:cntrl:]]+\.[Oo][Bb][Bb]$ ]] || die "not an .obb file: $o"
+            done ;;
+         *) die "usage: apps list | apps install FILE.apk [FILE.obb...] | apps install FILE.xapk | apps install PACKAGE | apps uninstall PACKAGE" ;;
+      esac
+      exec "$T/bin/gobo-android" "$@" ;;
+   fdroid)
+      [ $# -eq 2 ] && { [ "$2" = install ] || [ "$2" = open ]; } || die "usage: fdroid install|open"
+      exec "$T/bin/gobo-android" fdroid "$2" ;;
+   *) die "usage: start|stop|status|switch|move|space|apps|fdroid install|update|remove|report|pause|resume" ;;
+esac

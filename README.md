@@ -1,24 +1,33 @@
-# GoboRefined — an unofficial, modernized spin of GoboLinux 017.01
+# GoboRefined — an independent desktop operating system built on the GoboLinux tree
 
-Not official GoboLinux, and not made by the GoboLinux developers. GoboRefined is a personal spin that keeps
-GoboLinux 017.01's filesystem idea and tools, and replaces the parts that were broken or dated: the installer
-and the default desktop look, plus a few programs compiled into the image.
+Not official GoboLinux, and not made by the GoboLinux developers. GoboRefined keeps GoboLinux's clean
+`/Programs` / `/System` / `/Users` filesystem layout and tools, paired with a modern Linux 6.12 LTS kernel,
+glibc 2.38, Mesa 26.3 (+ Vulkan/NVK), Xorg 21.1, OpenSSL 3.5 LTS, GTK 3.24.52, Python 3.13, signed A/B btrfs
+system updates, automatic signed Firefox ESR browser updates, a whole-disk BIOS/UEFI installer, and a unified
+desktop look & Settings app.
 
-- `installer/gobo-install` — a small installer that replaces the stock one (BIOS and UEFI, whole disk).
-- `look/gobo11/` — the desktop look (Awesome theme, taskbar, terminal, GTK settings) and `apply.sh`.
-- `spin/` — what goes into the ISO (`GoboRefined-<version>.iso`): build scripts, patches, the A/B update
-  system, the Settings app and other tools.
-- `build/` — **build the ISO yourself** from the stock 017.01 ISO and this repository: see **`BUILDING.md`**.
-- `docs/making-apps.md` — **make an app package** that Settings > Software > Apps installs; `apps/` holds examples.
-- `dist/` — the built ISO (not in git) and how to try it.
-- `docs/roadmap.md` — what comes next, in stages with checkpoints; `docs/third-party.md` — third-party parts
-  and their licences.
-- `HANDOFF.md` — detailed state, findings about 017.01, and how to drive the test VM.
-- `vm/` — helpers for the VirtualBox test VM.
+## Repository layout
 
-Internal names stay as they were (the `gobo11` look, `/Programs/GoboSpin`, the disk label `GoboLinux`).
+- `installer/gobo-install` — whole-disk BIOS/UEFI installer with btrfs A/B system slots.
+- `look/gobo11/` — desktop look (AwesomeWM theme, taskbar, Start menu, terminal, GTK dark/light, CopyQ) and `apply.sh`.
+- `spin/` — ISO builder (`build-iso.sh`), package builder (`build-programs.sh`), patches, A/B updater (`gobo-update`),
+  browser auto-updater (`gobo-browser-update`), XDG dark/light portal, and the Settings app.
+- `build/` — **build the ISO yourself** from `build/sources.manifest` and this repository: see **`BUILDING.md`**.
+- `tools/` — unattended build/test pipeline (`pipeline`), weekly upstream CVE/version watcher (`watch-upstream`),
+  kernel/glibc helpers (`bump-kernel`, `bump-glibc`), and release index signer (`make-release-index`).
+- `docs/` — architecture & operational guides:
+  - [`docs/stable-plan.md`](docs/stable-plan.md) — roadmap toward `1.0` Stable and `2.0` (Wayland/PipeWire/sandboxing)
+  - [`docs/security.md`](docs/security.md) — plain-language security model & boundaries
+  - [`docs/release-gate.md`](docs/release-gate.md) & [`docs/release-checklist.md`](docs/release-checklist.md) — 3-layer test gate, support window, and release procedure
+  - [`docs/kernel-policy.md`](docs/kernel-policy.md) & [`docs/glibc-policy.md`](docs/glibc-policy.md) — LTS kernel & glibc maintenance policies
+  - [`docs/rolling-lanes.md`](docs/rolling-lanes.md) — pluggable Rolling Apps standard (`gobo-lane`: Firefox ESR, opt-in official Google Chrome, custom APT lanes)
+  - [`docs/making-apps.md`](docs/making-apps.md) — packaging apps for Settings → Software → Apps (`apps/` holds examples)
+  - [`docs/third-party.md`](docs/third-party.md) — third-party components and licences
+- `dist/` — built ISOs, `.update` files, and signed `index.json` (not tracked in git).
+- `vm/` — automated VirtualBox test suites and golden desktop screenshot baselines.
+- `HANDOFF.md` — detailed engineering log and lab VM notes.
 
-Start with `HANDOFF.md` and `docs/roadmap.md`.
+Internal names stay as they were (`gobo11` look, `/Programs/GoboSpin`, disk label `GoboLinux`).
 
 ## Licence
 

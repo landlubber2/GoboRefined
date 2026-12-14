@@ -1,0 +1,5 @@
+# VirtualBox VM (VMSVGA, vmwgfx, no 3D): software rendering.
+gpu 0000:00:02.0 vmwgfx card0 renderD128 1 Virtual-1:connected,Virtual-2:disconnected
+bypath pci-0000:00:02.0-card card0
+bypath pci-0000:00:02.0-render renderD128
+expect card=/dev/dri/card0 render=/dev/dri/renderD128 driver=vmwgfx pci=0000:00:02.0 mode=sw reason=boot_vga

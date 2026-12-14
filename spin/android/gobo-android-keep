@@ -1,0 +1,4 @@
+#!/bin/sh
+# gobo-android-keep (0.13.1): the client of a Cage that Android was moved to (gobo-android move): Android's session
+# already runs, so Cage only needs a client that waits; Cage ends when this ends (gobo-cage-helper cage-stop).
+exec sleep 2147483647

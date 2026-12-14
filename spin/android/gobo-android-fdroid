@@ -1,0 +1,82 @@
+#!/bin/bash
+# gobo-android-fdroid: the F-Droid app for Android (GoboRefined Android test kit 3; root, run by gobo-android).
+#   check      is the kept copy there, and is it F-Droid's, unchanged? (prints "fdroid: ok ..." and the file)
+#   download   get it from f-droid.org with progress, check it, keep it in <kit>/var/fdroid (so installing it
+#              again, e.g. after "Remove Android data", needs no internet)
+#   path       the kept copy's file name (after a successful check)
+# The check (android-plan.md 10.2): the APK's signature is verified (APK Signature Scheme v2/v3, bin/gobo-apk-verify)
+# and its signing certificate must be F-Droid's published one (SHA-256 below); the file must also be exactly the
+# one checked when this kit was made (sha256 below). If either check fails nothing is kept and nothing installed.
+# Version: F-Droid 2.0.3 (versionCode 2000053), the newest stable client on f-droid.org on 2026-12-01.
+set -u
+PATH=/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin
+export PATH LC_ALL=C
+umask 022
+die() { echo "gobo-android-fdroid: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "must run as root"
+HERE=$(dirname "$(readlink -f "$0")")
+KIT=$(dirname "$HERE")
+VAR=$KIT/var IMAGES=$KIT/images
+# 0.13.1 stage 4b: the system copy (/Programs/GoboSpin/.../share/gobo-android) keeps Android's data and
+# images on the data partition (etc/layout: /Data/Variable/lib/waydroid), so they survive A/B updates
+[ -f "$KIT/etc/layout" ] && [ ! -L "$KIT/etc/layout" ] && . "$KIT/etc/layout"
+DIR=$VAR/fdroid
+NAME=org.fdroid.fdroid_2000053.apk
+VERSION="2.0.3 (2000053)"
+URL=https://f-droid.org/repo/$NAME
+CERT_SHA256=43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab
+FILE_SHA256=dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959
+PY=/System/Index/bin/python3
+VERIFY=$HERE/gobo-apk-verify
+
+# verify <file>: signature + F-Droid's certificate + the file's sha256; prints why it fails
+verify() {
+   local r got
+   r=$("$PY" -I "$VERIFY" "$1" "$CERT_SHA256" 2>&1) || { echo "${r#apk: }"; return 1; }
+   got=$(sha256sum "$1" | cut -d' ' -f1)
+   [ "$got" = "$FILE_SHA256" ] || { echo "REFUSED: signed by F-Droid, but not the file this kit expects (sha256 $got, expected $FILE_SHA256)"; return 1; }
+   echo "${r#apk: }"
+}
+
+check() {
+   local r
+   [ -f "$DIR/$NAME" ] && [ ! -L "$DIR/$NAME" ] || { echo "fdroid: not downloaded yet"; return 1; }
+   r=$(verify "$DIR/$NAME") || { echo "fdroid: the kept copy fails the check: $r"; return 1; }
+   echo "fdroid: ok, F-Droid $VERSION in $DIR ($r)"
+}
+
+download() {
+   local t r
+   [ -d "$VAR" ] && [ ! -L "$VAR" ] || die "$VAR is missing"
+   if [ -L "$DIR" ] || { [ -e "$DIR" ] && [ ! -d "$DIR" ]; }; then rm -f "$DIR"; fi
+   mkdir -p -m 755 "$DIR" && chown root:root "$DIR" && chmod 755 "$DIR" || die "cannot make $DIR"
+   rm -rf "$DIR"/.new.*
+   t=$(mktemp -d "$DIR/.new.XXXXXX") || die "cannot make a temporary folder"
+   echo "downloading F-Droid $VERSION from f-droid.org (12 MB)"
+   if ! curl -fL --retry 2 --connect-timeout 20 --max-time 600 --progress-bar -o "$t/$NAME" "$URL"
+   then
+      rm -rf "${t:?}"
+      if ! curl -fsS --connect-timeout 10 --max-time 20 -o /dev/null https://f-droid.org/ 2> /dev/null
+      then die "cannot reach f-droid.org (offline?). F-Droid is NOT installed; nothing was changed. Connect to the internet, then: sudo ./kit fdroid install"
+      fi
+      die "the download from $URL failed. F-Droid is NOT installed; nothing was changed. Try again later: sudo ./kit fdroid install"
+   fi
+   if ! r=$(verify "$t/$NAME")
+   then
+      rm -rf "${t:?}"
+      die "the downloaded file failed the check: $r. It was deleted; F-Droid is NOT installed."
+   fi
+   echo "checked: $r"
+   chmod 644 "$t/$NAME"
+   printf 'url %s\nsha256 %s\ncertificate-sha256 %s\nfetched %s\n' "$URL" "$FILE_SHA256" "$CERT_SHA256" "$(date '+%F %T')" > "$t/SOURCE"
+   chmod 644 "$t/SOURCE"
+   mv -f "$t/$NAME" "$t/SOURCE" "$DIR/" && rm -rf "${t:?}"
+   echo "fdroid: kept in $DIR (a reinstall needs no internet)"
+}
+
+case "${1:-}:$#" in
+   check:1)    check ;;
+   download:1) download ;;
+   path:1)     check > /dev/null && echo "$DIR/$NAME" ;;
+   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

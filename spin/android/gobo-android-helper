@@ -1,0 +1,647 @@
+#!/bin/bash
+# gobo-android-helper: the root part of Android (Waydroid) for the test kit (stage 2; kit 3: apps, F-Droid, camera). Run as root only (the
+# kit runs it through sudo). Commands, nothing else:
+#   binderfs mount|unmount     binderfs at /dev/binderfs with Waydroid's three binder devices (+ /dev links)
+#   init <image folder>        "waydroid init" from local images; the folder must be the kit's own
+#                              images folder (<kit>/images, filled and checked by gobo-android-images)
+#   container start <gpu|sw> [<render node>] [gralloc=gbm|minigbm_gbm_mesa] [nomod] [nocamera]
+#                              Waydroid's container service (root) on the kit's own D-Bus system bus, with
+#                              the graphics settings for gpu (Mesa on <render node>) or sw (software).
+#                              kit 2.1 (flicker hunt on Intel, android-plan.md 12.6): gralloc= Android's graphics
+#                              memory allocator in gpu mode (Waydroid's default gbm, or minigbm_gbm_mesa); nomod:
+#                              Android's Mesa without Intel CCS compression; nocamera: the cameras (/dev/video*)
+#                              are not passed into Android
+#                              kit 3: camera=auto (default: only webcams that pass gobo-android-camera's check),
+#                              camera=off (= nocamera), camera=all (every /dev/video* as Waydroid passes them)
+#   container stop             stop Android's session, the container, the service and the kit's bus
+#   container freeze|unfreeze  (0.13.1 stage 4c, Safe FPS) pause Android (LXC freeze: no CPU, memory kept) / resume it
+#   container pid              (0.13.2) the pid of Android's init (the shared folder is mounted in its mount namespace)
+#   android media-scan         (0.13.2) Android's media scanner looks at its folder "Linux" (the user's ~/Android)
+#   android booted             exit 0 when Android runs and has finished starting (sys.boot_completed)
+#   apps list                  the apps the user installed in Android (package, name, version; tab separated),
+#                              also saved as <kit>/var/android-apps.tsv (Settings > Installed apps reads it)
+#   apps install <file>        install an APK into Android; <file> must be a root-owned copy the kit made
+#                              (/run/gobo-android/apk.XXXXXX; gobo-android copies the user's file there as the user)
+#   apps install-multiple <file> <file>...   (0.13.2) one app from several APKs (base + splits, an .xapk), kit copies
+#   apps uninstall <package>   remove an app the user installed (never a system app)
+#   apps open <package>        F-Droid's page of that app in Android (the user taps Install there)
+#   fdroid allow               let F-Droid install apps (Android's "install unknown apps" for F-Droid only;
+#                              Android still asks before every install)
+#   chvt 7|8                   switch the screen
+#   firewall android on|off    gobo-firewall's GOBO_ANDROID chain (the kit's own copy of gobo-firewall)
+#   status                     key=value lines
+# The kit folder is the one this file is in (../); every program it runs as root from the kit must belong to
+# root and be writable only by root (as gobo-cage-helper checks). State: /run/gobo-android (root, 0755); it is
+# checked against running processes, never trusted by its presence alone (/run is on disk on GoboLinux).
+set -u
+PATH=/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+umask 022
+die() { echo "gobo-android-helper: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "must run as root"
+
+SELF=$(readlink -f "$0") || die "cannot find myself"
+KIT=$(dirname "$(dirname "$SELF")")
+VAR=$KIT/var IMAGES=$KIT/images
+# 0.13.1 stage 4b: the system copy (/Programs/GoboSpin/.../share/gobo-android) keeps Android's data and
+# images on the data partition (etc/layout: /Data/Variable/lib/waydroid), so they survive A/B updates
+[ -f "$KIT/etc/layout" ] && [ ! -L "$KIT/etc/layout" ] && . "$KIT/etc/layout"
+case "$KIT" in
+   /Data/Lab/android-kit|/Programs/GoboSpin/*/share/gobo-android) ;;   # the test kit, or the system copy (0.13.1)
+   *) die "the kit must be unpacked as /Data/Lab/android-kit (it is $KIT)" ;;
+esac
+W=$KIT/waydroid
+LXC=$KIT/lxc
+WORKD=$VAR/waydroid          # Waydroid's work folder (the kit's copy of Waydroid is set to it)
+STATE=/run/gobo-android
+BUS_SOCK=$STATE/system_bus_socket
+BUS_CONF=$KIT/etc/dbus-android.conf
+PY=/System/Index/bin/python3
+
+# trusted <file>...: owned by root, not writable by group or others (also every folder above it)
+trusted() {
+   local f d
+   for f in "$@"
+   do
+      [ -e "$f" ] || die "missing $f"
+      d=$f
+      while [ "$d" != / ] && [ -n "$d" ]
+      do
+         [ "$(stat -L -c %u "$d")" = 0 ] || die "$d is not owned by root (unpack the kit with sudo)"
+         case "$(stat -L -c %A "$d")" in ?????w????|????????w?) die "$d is writable by others than root" ;; esac
+         d=$(dirname "$d")
+      done
+   done
+}
+trusted "$SELF" "$KIT/bin/gobo-firewall" "$W/lib/waydroid/waydroid.py" "$W/lib/python" "$LXC/bin/lxc-start" \
+   "$LXC/lib/liblxc.so.1" "$BUS_CONF" "$KIT/bin/gobo-android-camera" "$KIT/bin/gobo-android-keys" "$KIT/bin/gobo-android-note" \
+   "$KIT/bin/gobo-android-share" "$KIT/bin/gobo-apk-info"
+
+state_dir() {
+   if [ -L $STATE ] || { [ -e $STATE ] && [ ! -d $STATE ]; }; then die "$STATE is not a plain folder"; fi
+   mkdir -p $STATE
+   chown root:root $STATE && chmod 755 $STATE
+   [ "$(stat -c %u $STATE)" = 0 ] || die "$STATE is not root's"
+}
+
+# the environment every Waydroid command of the kit runs with (root side)
+wenv() {
+   env -i PATH="$LXC/bin:/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin" HOME=/Users/root \
+      LANG=C.UTF-8 PYTHONPATH="$W/lib/python" LD_LIBRARY_PATH="$LXC/lib" PYTHONDONTWRITEBYTECODE=1 \
+      DBUS_SYSTEM_BUS_ADDRESS="unix:path=$BUS_SOCK" GOBO_ANDROID_FIREWALL=1 "$@"
+}
+waydroid_cmd() { wenv "$PY" "$W/lib/waydroid/waydroid.py" "$@"; }
+
+# alive_cmd <pid file> <exe> [<cmdline part>]: prints the pid if it runs that program (and has that in its cmdline)
+alive_cmd() {
+   local pid
+   [ -f "$1" ] && [ ! -L "$1" ] || return 1
+   pid=$(head -c 16 "$1" | tr -cd 0-9)
+   [ -n "$pid" ] && [ "$(readlink "/proc/$pid/exe" 2> /dev/null)" = "$2" ] || return 1
+   [ -z "${3:-}" ] || tr '\0' ' ' < /proc/$pid/cmdline 2> /dev/null | grep -qF -- "$3" || return 1
+   echo "$pid"
+}
+PYREAL=$(readlink -f $PY)
+DBUSD=$(readlink -f "$(command -v dbus-daemon)")
+
+### binderfs ######################################################################################
+BINDERS="anbox-binder anbox-vndbinder anbox-hwbinder"
+binderfs_mount() {
+   local n
+   grep -qw binder /proc/filesystems || die "the kernel has no binderfs"
+   [ -d /dev/binderfs ] || mkdir -m 755 /dev/binderfs
+   mountpoint -q /dev/binderfs || mount -t binder -o stats=global binder /dev/binderfs 2> /dev/null ||
+      mount -t binder binder /dev/binderfs || die "could not mount binderfs"
+   for n in $BINDERS
+   do
+      if [ ! -e /dev/binderfs/$n ]
+      then
+         "$PY" -c 'import fcntl, struct, sys
+f = open("/dev/binderfs/binder-control", "rb")
+fcntl.ioctl(f.fileno(), (3 << 30) | (264 << 16) | (98 << 8) | 1, struct.pack("256sII", sys.argv[1].encode(), 0, 0))' "$n" ||
+            die "could not create binder device $n"
+      fi
+      if [ -L /dev/$n ] || [ ! -e /dev/$n ]; then ln -sfn /dev/binderfs/$n /dev/$n; fi
+      chmod 666 /dev/binderfs/$n
+   done
+   echo "binderfs: mounted ($(ls /dev/binderfs | tr '\n' ' '))"
+}
+binderfs_unmount() {
+   local n
+   container_running && die "the container still runs (container stop first)"
+   for n in $BINDERS
+   do [ "$(readlink /dev/$n 2> /dev/null)" = /dev/binderfs/$n ] && rm -f /dev/$n
+   done
+   if mountpoint -q /dev/binderfs; then umount /dev/binderfs || umount -l /dev/binderfs; fi
+   [ -d /dev/binderfs ] && rmdir /dev/binderfs 2> /dev/null
+   echo "binderfs: unmounted"
+}
+
+### init ##########################################################################################
+initialized() { [ -f "$WORKD/waydroid.cfg" ] && [ -d "$WORKD/rootfs" ]; }
+do_init() {
+   local dir
+   dir=$(readlink -f "$1") || die "no such folder: $1"
+   [ "$dir" = "$IMAGES" ] || die "init only takes the kit's images folder ($IMAGES)"
+   [ -d "$dir" ] && [ ! -L "$1" ] || die "$1 is not a folder"
+   trusted "$dir/system.img" "$dir/vendor.img"
+   [ -f "$dir/system.img" ] && [ -f "$dir/vendor.img" ] || die "system.img and vendor.img must be plain files"
+   mountpoint -q /dev/binderfs || die "binderfs is not mounted (binderfs mount first)"
+   mkdir -p "$WORKD" && chmod 755 "$VAR" "$WORKD"
+   if initialized; then echo "init: already initialised"; return 0; fi
+   waydroid_cmd init > $STATE/init.log 2>&1 || { tail -n 20 $STATE/init.log >&2; die "waydroid init failed (log: $STATE/init.log)"; }
+   initialized || { tail -n 20 $STATE/init.log >&2; die "waydroid init did not initialise"; }
+   echo "init: done (images $dir)"
+}
+
+### graphics ######################################################################################
+# set_gpu gpu <render node> <gralloc> <nomod> | sw: Waydroid's [waydroid] drm_device and [properties] in
+# waydroid.cfg, then "waydroid upgrade -o" writes the properties Android reads (waydroid_base.prop) and the
+# container's device list (lxc/waydroid/config_nodes); nothing is downloaded. <gralloc>: "" (Waydroid's
+# default, gbm) or minigbm_gbm_mesa; <nomod> 1: Android's Mesa without CCS (Mesa reads INTEL_DEBUG from the
+# property debug.mesa.intel.debug on Android)
+set_gpu() {
+   local mode=$1 node=${2:-} gralloc=${3:-} nomod=${4:-}
+   case "$mode" in
+      gpu) [[ "$node" =~ ^/dev/dri/renderD[0-9]+$ ]] && [ -c "$node" ] || die "gpu needs a render node (got '$node')" ;;
+      sw)  node= gralloc= nomod= ;;
+      *)   die "graphics mode is gpu or sw" ;;
+   esac
+   case "$gralloc" in ''|gbm|minigbm_gbm_mesa) ;; *) die "gralloc is gbm or minigbm_gbm_mesa" ;; esac
+   [ "$gralloc" = gbm ] && gralloc=
+   "$PY" - "$WORKD/waydroid.cfg" "$mode" "$node" "$gralloc" "$nomod" << 'PYCFG' || die "could not write the graphics settings"
+import configparser, sys
+path, mode, node, gralloc, nomod = sys.argv[1:6]
+c = configparser.ConfigParser()
+c.optionxform = str
+c.read(path)
+for s in ("waydroid", "properties"):
+    if not c.has_section(s):
+        c.add_section(s)
+for k in ("ro.hardware.gralloc", "ro.hardware.egl", "gralloc.gbm.device", "debug.stagefright.ccodec", "debug.mesa.intel.debug"):
+    c.remove_option("properties", k)
+if mode == "gpu":
+    c.set("waydroid", "drm_device", node)
+    if gralloc:
+        c.set("properties", "ro.hardware.gralloc", gralloc)
+    if nomod == "1":
+        c.set("properties", "debug.mesa.intel.debug", "noccs")
+else:
+    c.remove_option("waydroid", "drm_device")
+    c.set("properties", "ro.hardware.gralloc", "default")
+    c.set("properties", "ro.hardware.egl", "swiftshader")
+with open(path + ".new", "w") as f:
+    c.write(f)
+import os
+os.chmod(path + ".new", 0o644)
+os.replace(path + ".new", path)
+PYCFG
+   waydroid_cmd upgrade -o > $STATE/upgrade.log 2>&1 || { tail -n 20 $STATE/upgrade.log >&2; die "waydroid upgrade -o failed"; }
+   echo "$mode $node${gralloc:+ gralloc=$gralloc}${nomod:+ nomod}" > $STATE/gpu
+   echo "graphics: $mode${node:+ on $node} (waydroid.cfg; base properties: $(grep -E '^ro.hardware.(gralloc|egl)=' $WORKD/waydroid_base.prop | tr '\n' ' ')${nomod:+; debug.mesa.intel.debug=noccs})"
+}
+# cameras <auto|off|all>: which /dev/video* lines stay in the container's device list (written by "waydroid
+# upgrade -o": Waydroid passes every /dev/video* node). auto (kit 3): only the nodes gobo-android-camera picks (video
+# capture nodes with MJPEG that deliver a frame; Android's camera service can use nothing else); off: none
+# (--no-camera); all: Waydroid's list unchanged (--camera, to try). Result in $STATE/camera ("kit status").
+# <graphics> sw: auto passes no camera even when one passes the check: in software graphics Android cannot make the
+# camera preview's picture buffers (YV12; gralloc "default": "GraphicBufferAllocator: Failed to allocate ... format
+# 842094169", seen in the lab with an MJPEG test camera), so the camera app would show only black.
+cameras() {
+   local how=$1 gfx=${2:-gpu} nodes=$WORKD/lxc/waydroid/config_nodes listed keep= n summary
+   [ -f "$nodes" ] && [ ! -L "$nodes" ] || die "no $nodes"
+   listed=$(sed -n 's#^lxc.mount.entry = \(/dev/video[0-9]\{1,3\}\) .*#\1#p' "$nodes" | sort -u | tr '\n' ' ')
+   listed=${listed% }
+   case "$how" in
+      off)  summary="camera: none (off: Android gets no camera for now; --camera passes them all)" ;;
+      all)  keep=$listed; summary="camera: ${listed:-none} (--camera: every video node, not checked)" ;;
+      auto) if [ -n "$listed" ]
+            then
+               # shellcheck disable=SC2086
+               "$PY" "$KIT/bin/gobo-android-camera" pick $listed > $STATE/camera.check 2>&1
+               keep=$(sed -n 's#^use \(/dev/video[0-9]*\):.*#\1#p' $STATE/camera.check | tr '\n' ' ')
+               summary=$(grep '^camera: ' $STATE/camera.check | tail -n 1)
+               [ -n "$summary" ] || summary="camera: none (the camera check failed: $(tail -n 1 $STATE/camera.check))"
+               sed -n 's/^\(use\|skip\) /   /p' $STATE/camera.check
+               if [ "$gfx" = sw ] && [ -n "$keep" ]
+               then
+                  summary="camera: none (software graphics: Android cannot show a camera picture in sw mode; usable webcam: ${keep% }; to try anyway: --camera)"
+                  keep=
+               fi
+            else summary="camera: none (no /dev/video* device)"
+            fi ;;
+      *) die "camera is auto, off or all" ;;
+   esac
+   for n in $listed
+   do case " $keep " in *" $n "*) ;; *) sed -i "\\#^lxc.mount.entry = $n #d" "$nodes" ;; esac
+   done
+   for n in $listed
+   do case " $keep " in *" $n "*) ;; *) ! grep -q "^lxc.mount.entry = $n " "$nodes" || die "could not take $n out of $nodes" ;; esac
+   done
+   echo "$summary" > $STATE/camera
+   echo "$summary"
+}
+
+### the kit's D-Bus system bus (Waydroid's container service lives on it; the system's bus is not changed) ####
+bus_pid() { alive_cmd $STATE/dbus.pid "$DBUSD" "$BUS_CONF"; }
+bus_up() {
+   if bus_pid > /dev/null; then return 0; fi
+   rm -f "$BUS_SOCK" $STATE/dbus.pid
+   dbus-daemon --config-file="$BUS_CONF" --fork --print-pid=3 3> $STATE/dbus.pid.new > /dev/null 2> $STATE/dbus.log ||
+      { cat $STATE/dbus.log >&2; die "the kit's D-Bus did not start"; }
+   head -n 1 $STATE/dbus.pid.new | tr -cd 0-9 > $STATE/dbus.pid; rm -f $STATE/dbus.pid.new
+   local i
+   for i in $(seq 1 30); do [ -S "$BUS_SOCK" ] && break; sleep 0.1; done
+   [ -S "$BUS_SOCK" ] && bus_pid > /dev/null || die "the kit's D-Bus did not start"
+}
+bus_down() {
+   local pid
+   if pid=$(bus_pid); then kill -TERM "$pid"; fi
+   rm -f $STATE/dbus.pid "$BUS_SOCK"
+}
+
+### cgroups: LXC needs them; GoboLinux 017 mounts none. cgroup2 is mounted for the kit and unmounted again ####
+cgroup_up() {
+   if [ -n "$(awk '$3 == "cgroup" || $3 == "cgroup2"' /proc/mounts)" ]; then return 0; fi
+   mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup || die "could not mount cgroup2 on /sys/fs/cgroup"
+   echo yes > $STATE/cgroup-mounted
+}
+cgroup_down() {
+   [ -f $STATE/cgroup-mounted ] || return 0
+   rmdir /sys/fs/cgroup/lxc.payload.waydroid /sys/fs/cgroup/lxc.monitor.waydroid /sys/fs/cgroup/lxc.pivot 2> /dev/null
+   umount /sys/fs/cgroup 2> /dev/null || umount -l /sys/fs/cgroup
+   rm -f $STATE/cgroup-mounted
+}
+
+### device modes: Waydroid's container start makes render nodes, framebuffers, video and dma-heap devices
+### mode 777 (upstream behaviour); the kit puts back what they were when Android stops ##################
+DEVLIST() { ls -d /dev/dri/renderD* /dev/fb* /dev/video* /dev/dma_heap/* /dev/ion /dev/sw_sync 2> /dev/null; }
+dev_modes_save() {
+   [ -f $STATE/dev-modes ] && return 0   # kept from the first start (after a reboot the file is stale: see container_start)
+   DEVLIST | while read -r d; do [ -c "$(readlink -f "$d")" ] && stat -L -c '%a %n' "$d"; done > $STATE/dev-modes.new
+   mv -f $STATE/dev-modes.new $STATE/dev-modes
+}
+dev_modes_restore() {
+   local m d
+   [ -f $STATE/dev-modes ] || return 0
+   while read -r m d
+   do [[ "$m" =~ ^[0-7]{3,4}$ ]] && [[ "$d" =~ ^/dev/[A-Za-z0-9_/.-]+$ ]] && [ -c "$(readlink -f "$d")" ] && chmod "$m" "$d"
+   done < $STATE/dev-modes
+   rm -f $STATE/dev-modes
+}
+
+### container ######################################################################################
+service_pid() { alive_cmd $STATE/container.pid "$PYREAL" "container start"; }
+container_running() {
+   [ -d "$WORKD/lxc/waydroid" ] || return 1
+   wenv "$LXC/bin/lxc-info" -P "$WORKD/lxc" -n waydroid -sH 2> /dev/null | grep -q -v -x STOPPED
+}
+container_start() {
+   local mode=$1 node= i pid opt gralloc= nomod= cam=auto
+   shift
+   if [ "$mode" = gpu ]; then node=${1:-}; shift; fi
+   for opt in "$@"
+   do
+      case "$opt" in
+         gralloc=*) gralloc=${opt#gralloc=}; [ "$mode" = gpu ] || die "gralloc= is for gpu mode only" ;;
+         nomod)     nomod=1 ;;
+         nocamera)  cam=off ;;
+         camera=auto|camera=off|camera=all) cam=${opt#camera=} ;;
+         *) die "container start: unknown option '$opt' (gralloc=, nomod, camera=auto|off|all, nocamera)" ;;
+      esac
+   done
+   initialized || die "Waydroid is not initialised (init first)"
+   mountpoint -q /dev/binderfs || die "binderfs is not mounted (binderfs mount first)"
+   if service_pid > /dev/null; then echo "container service: already running"; return 0; fi
+   set_gpu "$mode" "$node" "$gralloc" "$nomod"
+   cameras "$cam" "$mode"
+   # 0.13.1 stage 4b: what a crash or a power cut left in /run (it is on disk here): no service runs (checked
+   # above), so its pid file, a bus socket without a bus and APK copies are stale
+   bus_pid > /dev/null || rm -f "$BUS_SOCK" $STATE/dbus.pid
+   rm -f $STATE/container.pid $STATE/apk.*
+   cgroup_up
+   bus_up
+   # stale state from before a reboot (/run is on disk): nothing of it runs any more
+   rm -rf "${STATE:?}/waydroid-lxc"
+   [ -f $STATE/dev-modes ] && [ $STATE/dev-modes -ot /proc/1 ] && rm -f $STATE/dev-modes
+   dev_modes_save
+   setsid "$BASH" -c 'exec "$@" > "'$STATE'/container.log" 2>&1 < /dev/null' container \
+      env -i PATH="$LXC/bin:/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin" HOME=/Users/root \
+      LANG=C.UTF-8 PYTHONPATH="$W/lib/python" LD_LIBRARY_PATH="$LXC/lib" PYTHONDONTWRITEBYTECODE=1 \
+      DBUS_SYSTEM_BUS_ADDRESS="unix:path=$BUS_SOCK" GOBO_ANDROID_FIREWALL=1 \
+      "$PY" "$W/lib/waydroid/waydroid.py" container start &
+   echo $! > $STATE/container.pid
+   for i in $(seq 1 100)
+   do
+      wenv dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner \
+         string:id.waydro.Container 2> /dev/null | grep -q 'boolean true' && break
+      service_pid > /dev/null || { tail -n 20 $STATE/container.log >&2; die "the container service stopped (log: $STATE/container.log)"; }
+      sleep 0.1
+   done
+   pid=$(service_pid) || die "the container service did not start"
+   echo "container service: started (pid $pid, bus $BUS_SOCK)"
+   # LXC's own log (lxc.log.file, see make-kit.sh) is made 0640 by LXC: readable for "kit log"/"kit report"
+   # and the owner (it holds only LXC's warnings and errors)
+   [ -f $STATE/lxc.log ] && [ ! -L $STATE/lxc.log ] && chmod 644 $STATE/lxc.log
+}
+container_stop() {
+   local p i pid
+   # 0.13.1 stage 4c: a paused (frozen) Android cannot stop cleanly: resume it first
+   container_frozen && wenv "$LXC/bin/lxc-unfreeze" -P "$WORKD/lxc" -n waydroid > /dev/null 2>&1
+   # 1. Android's session (runs as the user, inside Cage): TERM makes it stop the container cleanly
+   for p in $(pgrep -f "$W/lib/waydroid/waydroid.py" 2> /dev/null)
+   do [ "$(stat -c %u /proc/$p 2> /dev/null)" != 0 ] && kill -TERM "$p" 2> /dev/null
+   done
+   for i in $(seq 1 50)
+   do
+      container_running || break
+      sleep 0.2
+   done
+   # 2. the container service (TERM: stops the container, Waydroid's network and dnsmasq)
+   if pid=$(service_pid)
+   then
+      kill -TERM "$pid"
+      for i in $(seq 1 75); do [ -d /proc/$pid ] || break; sleep 0.2; done
+      [ -d /proc/$pid ] && { kill -KILL "$pid"; echo "container service: had to be killed"; }
+   fi
+   # 3. whatever is left: the container itself, Waydroid's network, mounts under its rootfs
+   if container_running
+   then
+      wenv "$LXC/bin/lxc-stop" -P "$WORKD/lxc" -n waydroid -k > /dev/null 2>&1
+      echo "container: had to be stopped with lxc-stop -k"
+   fi
+   for p in $(pgrep -f "$W/lib/waydroid/waydroid.py" 2> /dev/null); do kill -KILL "$p" 2> /dev/null; done
+   if [ -d /sys/class/net/waydroid0 ]
+   then wenv sh "$W/lib/waydroid/data/scripts/waydroid-net.sh" stop force > /dev/null 2>&1
+   fi
+   if [ -f "$STATE/waydroid-lxc/dnsmasq.pid" ]
+   then
+      p=$(head -c 16 "$STATE/waydroid-lxc/dnsmasq.pid" | tr -cd 0-9)
+      [ -n "$p" ] && [ "$(cat /proc/$p/comm 2> /dev/null)" = dnsmasq ] && kill -TERM "$p"
+   fi
+   rm -rf "${STATE:?}/waydroid-lxc"
+   if [ -d "$WORKD/rootfs" ]
+   then
+      awk -v r="$WORKD/rootfs" 'index($2, r) == 1 { print $2 }' /proc/mounts | sort -r |
+         while read -r m; do umount "$m" 2> /dev/null || umount -l "$m"; done
+   fi
+   rm -f $STATE/container.pid $STATE/gpu $STATE/camera $STATE/camera.check
+   # Waydroid makes its log 0666 while the container runs (lxc.py start: "lxc-start changes stdout/stderr
+   # permissions"); the kit folder is root's: back to 0644 once nothing of Waydroid runs
+   [ -f "$WORKD/waydroid.log" ] && [ ! -L "$WORKD/waydroid.log" ] && chmod 644 "$WORKD/waydroid.log"
+   dev_modes_restore
+   bus_down
+   cgroup_down
+   echo "container: stopped"
+}
+
+# 0.13.1 stage 4c (Safe FPS, docs/android-plan.md 12.2): pause = LXC freeze (cgroup2 cgroup.freeze: every process of
+# Android stops, memory kept), resume = unfreeze (instant, apps where they were)
+container_frozen() { container_running && [ "$(wenv "$LXC/bin/lxc-info" -P "$WORKD/lxc" -n waydroid -sH 2> /dev/null)" = FROZEN ]; }
+container_freeze() {
+   container_running || die "Android is not running"
+   container_frozen && { echo "android: paused already"; return 0; }
+   wenv "$LXC/bin/lxc-freeze" -P "$WORKD/lxc" -n waydroid > $STATE/freeze.log 2>&1 || { cat $STATE/freeze.log >&2; die "could not pause Android"; }
+   container_frozen || die "Android did not pause"
+   echo "android: paused"
+}
+container_unfreeze() {
+   container_frozen || { echo "android: not paused"; return 0; }
+   wenv "$LXC/bin/lxc-unfreeze" -P "$WORKD/lxc" -n waydroid > $STATE/freeze.log 2>&1 || { cat $STATE/freeze.log >&2; die "could not resume Android"; }
+   container_frozen && die "Android is still paused"
+   echo "android: resumed"
+}
+
+### Android's apps (kit 3) ##########################################################################
+# ash <command...>: a command inside the running Android, as root (Waydroid's shell: lxc-attach); its stdin is
+# passed on (apps install streams the APK through it)
+ash() { waydroid_cmd shell -- "$@" 2> /dev/null; }
+# 0.13.1 stage 4b: Android's picture to a new compositor (gobo-android move): its composer (it aborted when the
+# old Cage ended, or still holds it) and then SurfaceFlinger start again; init starts both (and Android's UI) anew
+graphics_restart() {
+   local ss i
+   container_running || die "Android is not running"
+   container_frozen && die "Android is paused (resume it first)"
+   ss=$(ash pidof system_server < /dev/null | tr -d '
+')
+   # composer (it aborted when the old Cage ended, or still holds it), SurfaceFlinger (it keeps the dead composer),
+   # then system_server (its windows belonged to the old SurfaceFlinger; without it the boot animation stays):
+   # Android's UI starts again on the new screen; the container, its data and network keep running
+   ash sh -c 'p=$(pidof android.hardware.graphics.composer@2.1-service); [ -n "$p" ] && kill -9 $p; sleep 2
+              p=$(pidof surfaceflinger); [ -n "$p" ] && kill -9 $p; sleep 2
+              p=$(pidof system_server); [ -n "$p" ] && kill -9 $p; exit 0' < /dev/null
+   # wait (at most 2 minutes) until Android's UI is back: a new system_server, no boot animation
+   for i in $(seq 1 60)
+   do
+      sleep 2
+      ash sh -c "s=\$(pidof system_server); [ -n \"\$s\" ] && [ \"\$s\" != '$ss' ] && ! pidof bootanimation > /dev/null && [ \"\$(getprop sys.boot_completed)\" = 1 ]" < /dev/null && {
+         # a restarted system_server shows the lock screen (a swipe, no PIN in Waydroid): open it again
+         ash wm dismiss-keyguard < /dev/null > /dev/null 2>&1
+         echo "android: graphics restarted"; return 0; }
+   done
+   echo "android: graphics restarted (the picture is not back yet)"
+}
+# 0.13.2: the pid of Android's init (gobo-android-share mounts ~/Android inside its mount namespace)
+container_pid() {
+   local p
+   container_running || die "Android is not running"
+   p=$(wenv "$LXC/bin/lxc-info" -P "$WORKD/lxc" -n waydroid -pH 2> /dev/null | tr -cd 0-9)
+   [ -n "$p" ] && [ -d "/proc/$p" ] || die "no pid for Android's init"
+   echo "$p"
+}
+# 0.13.2: the media scanner over the shared folder (files the Linux side added, changed or removed)
+media_scan() {
+   booted || return 0
+   ash am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///storage/emulated/0/Linux < /dev/null > /dev/null 2>&1
+   return 0
+}
+booted() { container_running && ! container_frozen && [ "$(ash getprop sys.boot_completed < /dev/null | tr -d '\r\n')" = 1 ]; }
+need_android() { booted || die "Android is not running or has not finished starting (sudo ./kit start; sudo ./kit status)"; }
+PKG_RE='^[A-Za-z][A-Za-z0-9_]{0,99}(\.[A-Za-z0-9_]{1,100}){1,20}$'
+APPS_TSV=$VAR/android-apps.tsv
+# user_packages: "package versionCode" of the apps the user installed (Android's "third party" list)
+user_packages() {
+   ash cmd package list packages -3 --show-versioncode < /dev/null | tr -d '\r' |
+      sed -n 's/^package:\([A-Za-z0-9_.]*\) versionCode:\([0-9]*\)$/\1 \2/p' | sort
+}
+apps_list() {
+   local pk names vn out
+   need_android
+   pk=$(user_packages)
+   # the version names, in one call (the names are checked: letters, digits, _ and dots only)
+   names=$(echo "$pk" | awk '{print $1}' | grep -E "$PKG_RE" | tr '\n' ' ')
+   vn=
+   [ -n "$names" ] && vn=$(ash sh -c "for p in $names; do echo \"\$p \$(dumpsys package \$p | sed -n 's/^ *versionName=//p' | head -n 1)\"; done" < /dev/null | tr -d '\r')
+   # the names people see (Android's launcher labels, through Waydroid's platform service)
+   out=$(wenv "$PY" - "$W/lib/waydroid" "$vn" "$pk" 2> /dev/null << 'PYAPPS'
+import sys
+sys.path.insert(0, sys.argv[1])
+vn = dict((l.split(" ", 1) + [""])[:2] for l in sys.argv[2].splitlines() if l.strip())
+labels = {}
+try:
+    import tools.config
+    from tools.interfaces import IPlatform
+    class A: pass
+    a = A(); a.work = tools.config.defaults["work"]; a.config = a.work + "/waydroid.cfg"; a.log = a.work + "/waydroid.log"
+    p = IPlatform.get_service(a)
+    for app in (p.getAppsInfo() if p else []):
+        labels[app["packageName"]] = app["name"]
+except Exception:
+    pass
+def clean(s):
+    return "".join(c for c in str(s) if c.isprintable() and c != "\t")[:80]
+for line in sys.argv[3].splitlines():
+    f = line.split()
+    if len(f) != 2:
+        continue
+    pkg, code = f
+    print(f"{pkg}\t{clean(labels.get(pkg, pkg))}\t{clean(vn.get(pkg, '').strip() or code)}")
+PYAPPS
+) || die "could not read the app list"
+   { echo "# Android apps the user installed (package, name, version), $(date '+%F %T')"; [ -z "$out" ] || echo "$out"; } > "$APPS_TSV.new" &&
+      chmod 644 "$APPS_TSV.new" && mv -f "$APPS_TSV.new" "$APPS_TSV"
+   # the system's packages (Settings > Installed apps leaves them out of the app menu files Waydroid writes)
+   ash cmd package list packages -s < /dev/null | tr -d '\r' | sed -n 's/^package:\([A-Za-z0-9_.]*\)$/\1/p' | sort > "$VAR/android-system-apps.txt.new" &&
+      [ -s "$VAR/android-system-apps.txt.new" ] && chmod 644 "$VAR/android-system-apps.txt.new" &&
+      mv -f "$VAR/android-system-apps.txt.new" "$VAR/android-system-apps.txt"
+   rm -f "$VAR/android-system-apps.txt.new"
+   [ -z "$out" ] || echo "$out"
+}
+apps_install() {
+   local f=$1 n r before after new
+   [[ "$f" =~ ^/run/gobo-android/apk\.[A-Za-z0-9]{6,12}$ ]] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = 0 ] ||
+      die "apps install takes only the kit's own copy (/run/gobo-android/apk.XXXXXX); use: sudo ./kit apps install FILE.apk"
+   need_android
+   n=$(stat -c %s "$f")
+   [ "$n" -gt 0 ] || die "the file is empty"
+   before=$(user_packages)
+   r=$(ash cmd package install -S "$n" < "$f" | tr -d '\r')
+   echo "$r" | grep -q '^Success' || die "Android did not install it: ${r:-no answer}"
+   after=$(user_packages)
+   new=$(comm -13 <(echo "$before" | awk '{print $1}') <(echo "$after" | awk '{print $1}') | head -n 1)
+   apps_list > /dev/null
+   if [ -n "$new" ]; then echo "installed: $(awk -F'\t' -v p="$new" '$1 == p { print $1 " (" $2 " " $3 ")" }' "$APPS_TSV")"
+   else echo "installed (an app that was already there: updated or reinstalled)"
+   fi
+}
+# 0.13.2: an app made of several APKs (an .xapk: base + split APKs), each a root-owned copy the kit made
+apps_install_multiple() {
+   local f n total=0 sid r i=0 before after new
+   for f in "$@"
+   do
+      [[ "$f" =~ ^/run/gobo-android/apk\.[A-Za-z0-9]{6,12}$ ]] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = 0 ] ||
+         die "apps install-multiple takes only the kit's own copies (/run/gobo-android/apk.XXXXXX)"
+      total=$((total + $(stat -c %s "$f")))
+   done
+   need_android
+   before=$(user_packages)
+   r=$(ash cmd package install-create -S "$total" < /dev/null | tr -d '\r')
+   sid=$(echo "$r" | sed -n 's/.*\[\([0-9]\{1,12\}\)\].*/\1/p' | head -n 1)
+   [ -n "$sid" ] || die "Android did not start an install session: ${r:-no answer}"
+   for f in "$@"
+   do
+      i=$((i + 1)); n=$(stat -c %s "$f")
+      r=$(ash cmd package install-write -S "$n" "$sid" "part$i.apk" - < "$f" | tr -d '\r')
+      echo "$r" | grep -q '^Success' || { ash cmd package install-abandon "$sid" < /dev/null > /dev/null; die "Android did not take part $i: ${r:-no answer}"; }
+   done
+   r=$(ash cmd package install-commit "$sid" < /dev/null | tr -d '\r')
+   echo "$r" | grep -q '^Success' || die "Android did not install it: ${r:-no answer}"
+   after=$(user_packages)
+   new=$(comm -13 <(echo "$before" | awk '{print $1}') <(echo "$after" | awk '{print $1}') | head -n 1)
+   apps_list > /dev/null
+   if [ -n "$new" ]; then echo "installed: $(awk -F'\t' -v p="$new" '$1 == p { print $1 " (" $2 " " $3 ")" }' "$APPS_TSV")"
+   else echo "installed (an app that was already there: updated or reinstalled)"
+   fi
+}
+apps_uninstall() {
+   local p=$1 r
+   [[ "$p" =~ $PKG_RE ]] || die "not a package name: $p"
+   need_android
+   user_packages | awk '{print $1}' | grep -qxF "$p" || die "$p is not an app you installed (system apps cannot be removed here)"
+   r=$(ash cmd package uninstall "$p" < /dev/null | tr -d '\r')
+   echo "$r" | grep -q '^Success' || die "Android did not remove $p: ${r:-no answer}"
+   apps_list > /dev/null
+   echo "removed: $p"
+}
+apps_open() {
+   local p=$1
+   [[ "$p" =~ $PKG_RE ]] || die "not a package name: $p"
+   need_android
+   ash cmd package list packages org.fdroid.fdroid < /dev/null | tr -d '\r' | grep -qx package:org.fdroid.fdroid ||
+      die "F-Droid is not installed in Android (sudo ./kit fdroid install)"
+   ash am start -a android.intent.action.VIEW -d "https://f-droid.org/packages/$p/" -p org.fdroid.fdroid < /dev/null |
+      tr -d '\r' | grep -q '^Starting' || die "F-Droid did not open"
+   echo "F-Droid shows $p"
+}
+# 0.13.1 stage 4b: F-Droid's own start screen (Settings > Installed apps > Install... > From F-Droid)
+fdroid_open() {
+   need_android
+   ash am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.fdroid.fdroid < /dev/null |
+      tr -d '
+' | grep -q '^Starting' || die "F-Droid did not open (is it installed? gobo-android fdroid install)"
+   echo "F-Droid is open in Android"
+}
+fdroid_allow() {
+   need_android
+   ash appops set org.fdroid.fdroid REQUEST_INSTALL_PACKAGES allow < /dev/null > /dev/null
+   ash appops get org.fdroid.fdroid REQUEST_INSTALL_PACKAGES < /dev/null | tr -d '\r' | grep -q ': allow' ||
+      die "could not let F-Droid install apps"
+   echo "F-Droid may install apps (Android asks before each one)"
+}
+
+status() {
+   local pid
+   if pid=$(service_pid); then echo "service=running pid=$pid"; else echo "service=no"; fi
+   if container_running; then echo "container=$(wenv "$LXC/bin/lxc-info" -P "$WORKD/lxc" -n waydroid -sH)"; else echo "container=STOPPED"; fi
+   echo "binderfs=$(mountpoint -q /dev/binderfs && echo mounted || echo no)"
+   echo "bus=$(bus_pid > /dev/null && echo running || echo no)"
+   echo "firewall=$(iptables -L GOBO_ANDROID_FWD -n > /dev/null 2>&1 && echo on || echo off)"
+   echo "initialised=$(initialized && echo yes || echo no)"
+   [ -f $STATE/gpu ] && echo "graphics=$(cat $STATE/gpu)"
+   [ -f $STATE/camera ] && echo "camera=$(sed 's/^camera: //' $STATE/camera)"
+   [ -d /sys/class/net/waydroid0 ] && echo "waydroid0=$(ip -4 -o addr show dev waydroid0 | awk '{print $4}' | head -n 1)"
+   return 0
+}
+
+[ $# -ge 1 ] || die "usage: gobo-android-helper binderfs mount|unmount | init <images> | container start <gpu|sw> [<render node>] [gralloc=..] [nomod] [camera=auto|off|all] | container stop | chvt 7|8 | firewall android on|off | status | android booted | apps list|install|uninstall|open | fdroid allow"
+state_dir
+cmd=$1; shift
+case "$cmd" in
+   binderfs)
+      [ $# -eq 1 ] || die "usage: binderfs mount|unmount"
+      case "$1" in mount) binderfs_mount ;; unmount) binderfs_unmount ;; *) die "usage: binderfs mount|unmount" ;; esac ;;
+   init)
+      [ $# -eq 1 ] || die "usage: init <image folder>"; do_init "$1" ;;
+   container)
+      case "${1:-}:$#" in
+         start:[2-6]) shift; case "$1" in gpu) [ $# -ge 2 ] || die "usage: container start gpu <render node> [options]" ;; sw) ;; *) die "graphics mode is gpu or sw" ;; esac
+                      container_start "$@" ;;
+         stop:1) container_stop ;;
+         freeze:1) container_freeze ;;
+         unfreeze:1) container_unfreeze ;;
+         pid:1) container_pid ;;
+         *) die "usage: container start <gpu|sw> [<render node>] [gralloc=..] [nomod] [camera=auto|off|all] | container stop|freeze|unfreeze|pid" ;;
+      esac ;;
+   chvt)
+      [ $# -eq 1 ] || die "usage: chvt 7|8"
+      case "$1" in 7|8) timeout 10 chvt "$1" || die "the switch to VT $1 did not finish" ;; *) die "usage: chvt 7|8" ;; esac ;;
+   firewall)
+      [ $# -eq 2 ] && [ "$1" = android ] || die "usage: firewall android on|off"
+      case "$2" in on|off) "$KIT/bin/gobo-firewall" android "$2" ;; *) die "usage: firewall android on|off" ;; esac ;;
+   status)
+      [ $# -eq 0 ] || die "usage: status"; status ;;
+   android)
+      case "$*" in booted) booted ;; graphics-restart) graphics_restart ;; media-scan) media_scan ;; *) die "usage: android booted|graphics-restart|media-scan" ;; esac ;;
+   apps)
+      case "${1:-}:$#" in
+         list:1) apps_list ;;
+         install:2) apps_install "$2" ;;
+         install-multiple:[3-9]|install-multiple:[1-4][0-9]) shift; apps_install_multiple "$@" ;;
+         uninstall:2) apps_uninstall "$2" ;;
+         open:2) apps_open "$2" ;;
+         *) die "usage: apps list | apps install <kit copy> | apps uninstall <package> | apps open <package>" ;;
+      esac ;;
+   fdroid)
+      case "$*" in allow) fdroid_allow ;; open) fdroid_open ;; *) die "usage: fdroid allow|open" ;; esac ;;
+   *) die "unknown command '$cmd'" ;;
+esac

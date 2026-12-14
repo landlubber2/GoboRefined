@@ -522,10 +522,10 @@ regenerate_caches() {
    do [ -f "$d/index.theme" ] && gtk-update-icon-cache -q -f "$d" > /dev/null 2>&1
    done
    command -v update-mime-database > /dev/null && update-mime-database /System/Index/share/mime > /dev/null 2>&1
-   command -v gdk-pixbuf-query-loaders > /dev/null && gdk-pixbuf-query-loaders --update-cache > /dev/null 2>&1
+   command -v gdk-pixbuf-query-loaders > /dev/null && env -u GDK_PIXBUF_MODULEDIR gdk-pixbuf-query-loaders --update-cache > /dev/null 2>&1
    command -v gio-querymodules > /dev/null && gio-querymodules /System/Index/lib/gio/modules > /dev/null 2>&1
    command -v glib-compile-schemas > /dev/null && glib-compile-schemas /System/Index/share/glib-2.0/schemas > /dev/null 2>&1
-   command -v gtk-query-immodules-3.0 > /dev/null && gtk-query-immodules-3.0 --update-cache > /dev/null 2>&1
+   command -v gtk-query-immodules-3.0 > /dev/null && env -u GTK_PATH gtk-query-immodules-3.0 --update-cache > /dev/null 2>&1
    # 0.9.4: the image has no update-desktop-database; gobo-settings-helper writes mimeinfo.cache
    if command -v update-desktop-database > /dev/null
    then update-desktop-database /System/Index/share/applications > /dev/null 2>&1

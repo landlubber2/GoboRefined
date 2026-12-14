@@ -1,0 +1,21 @@
+#!/bin/sh
+# gobo-autostart-run — launch enabled ~/.config/autostart/*.desktop entries at desktop login.
+# Invoked in the background from ~/.xinitrc right before Awesome starts.
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+[ -d "$AUTOSTART_DIR" ] || exit 0
+
+# Brief settle so AwesomeWM is up and ready to manage newly opened windows
+sleep 2
+
+for f in "$AUTOSTART_DIR"/*.desktop; do
+   [ -f "$f" ] || continue
+   grep -qiE '^Hidden[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$f" && continue
+   grep -qiE '^X-GNOME-Autostart-enabled[[:space:]]*=[[:space:]]*false[[:space:]]*$' "$f" && continue
+   exec_line=$(sed -n 's/^Exec[[:space:]]*=[[:space:]]*//p' "$f" | head -n 1)
+   [ -n "$exec_line" ] || continue
+   # Strip standard XDG desktop entry field codes (%f, %F, %u, %U, %i, %c, %k, ...)
+   cmd=$(printf '%s\n' "$exec_line" | sed -E 's/[[:space:]]+%[fFuUdDnNickvm]//g; s/%%/%/g')
+   [ -n "$cmd" ] || continue
+   sh -c "$cmd" >/dev/null 2>&1 &
+done
+exit 0

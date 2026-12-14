@@ -1,0 +1,29 @@
+#!/bin/sh
+# gobo-android (GoboRefined 0.13.1, installed as /System/Index/bin/gobo-android): Android for the desktop. Runs
+# the root part, gobo-android-helper, through "sudo -A" (no password for these, except "remove", which deletes
+# Android's data: then the password window). Used by the Desktops window (Win+Shift+Tab) and Settings > Android.
+#   gobo-android start [gpu|sw] [--window MONITOR]   Android on screen 8, or as a window filling MONITOR
+#   gobo-android stop | status | switch | space | update | remove | report
+#   gobo-android pause | resume                     Safe FPS: Android frozen ("Android paused") / going on
+#   gobo-android move screen8|none|MONITOR            show the running Android elsewhere (about 30 s)
+#   gobo-android apps list | apps install FILE.apk [FILE.obb...] | apps install FILE.xapk | apps install PACKAGE | apps uninstall PACKAGE
+#   gobo-android fdroid install
+[ -n "${SUDO_ASKPASS:-}" ] || SUDO_ASKPASS=/System/Index/bin/gobo-askpass
+export SUDO_ASKPASS
+case "${1:-}" in
+   ''|-h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+   # 0.13.2: the shared folder ~/Android (shown inside Android as "Linux"), made here as the user, and its place in
+   # the file manager's side pane (a GTK bookmark, added once; the user may remove it)
+   start)
+      if [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ -O "$HOME" ] && ! id -Gn 2> /dev/null | tr " " "\n" | grep -qx simple
+      then
+         [ -e "$HOME/Android" ] || mkdir -m 700 "$HOME/Android" 2> /dev/null
+         bm=$HOME/.config/gtk-3.0/bookmarks mark=$HOME/.config/goborefined/android-bookmark
+         if [ -d "$HOME/Android" ] && [ ! -e "$mark" ] && mkdir -p "$HOME/.config/gtk-3.0" "$HOME/.config/goborefined"
+         then
+            grep -qx "file://$HOME/Android Android" "$bm" 2> /dev/null || echo "file://$HOME/Android Android" >> "$bm"
+            date '+%F %T' > "$mark"
+         fi
+      fi ;;
+esac
+exec sudo -A /System/Index/bin/gobo-android-helper "$@"

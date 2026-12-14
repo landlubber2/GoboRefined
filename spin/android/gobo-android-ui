@@ -1,0 +1,15 @@
+#!/bin/sh
+# gobo-android-ui: runs as the user inside Cage (stage 2): Android's full screen. Waydroid's session (on a
+# session bus of its own, dbus-run-session) talks to the container service on the kit's system bus
+# (DBUS_SYSTEM_BUS_ADDRESS, set by gobo-cage-helper), then shows Android's whole screen. When this ends,
+# Cage ends.
+set -u
+K=${GOBO_ANDROID_KIT:?}
+PYTHONPATH=$K/waydroid/lib/python
+PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH PYTHONDONTWRITEBYTECODE
+echo "gobo-android-ui: $(date '+%F %T') WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} XDG_DATA_HOME=${XDG_DATA_HOME:-} PULSE_RUNTIME_PATH=${PULSE_RUNTIME_PATH:-}"
+# 0.13.1 stage 4b: Android's session must outlive a Cage on screen 8 when Android moves to another screen
+# (gobo-android move): the end of that Cage hangs up tty 8, and Waydroid's session stops at a SIGHUP. In a
+# session of its own (setsid; -w: same process for Cage while it runs) tty 8 is not its terminal.
+exec setsid -w dbus-run-session -- /System/Index/bin/python3 "$K/waydroid/lib/waydroid/waydroid.py" --details-to-stdout show-full-ui

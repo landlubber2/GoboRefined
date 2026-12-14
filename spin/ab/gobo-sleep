@@ -1,0 +1,161 @@
+#!/bin/bash
+# gobo-sleep — GoboRefined suspend-to-RAM helper (0.11.5).
+#
+#   gobo-sleep          suspend to RAM (from Power Card, XF86Sleep, or acpid sleep button)
+#   gobo-sleep --lid    same, invoked by acpid on lid close (ignored if lid is open or
+#                       /System/Settings/gobo-sleep-lid-off exists)
+#
+# Pre-sleep:
+#   1. Lock every active desktop session with xsecurelock and wait briefly for it to map
+#      so the desktop never flashes on wake.
+#   2. Unload out-of-tree 8852au USB Wi-Fi module if loaded (prevents suspend hangs).
+#   3. Prefer S3 "deep" over "s2idle" when the hardware offers it (override via
+#      /System/Settings/gobo-sleep-mode containing "s2idle" or "deep").
+#   4. Flush filesystems (sync) and write "mem" to /sys/power/state.
+#
+# Post-resume:
+#   1. Reload 8852au if it was unloaded before sleep.
+#   2. Wake X11 DPMS, re-run displays.sh, reconnect Wi-Fi (gobonet autoconnect), and
+#      re-check audio profiles (gobo-sound-profile) for every active desktop user.
+set -u
+export PATH=/System/Index/bin:/System/Index/sbin:/bin:/sbin:/usr/bin
+export LC_ALL=C
+
+log() { logger -t gobo-sleep -- "$*" 2>/dev/null || true; }
+die() { echo "gobo-sleep: $*" >&2; log "error: $*"; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "must be run as root"
+
+LID_MODE=0
+case "${1:-}" in
+   "") ;;
+   --lid) LID_MODE=1 ;;
+   *) die "usage: gobo-sleep [--lid]" ;;
+esac
+
+if [ "$LID_MODE" = 1 ]; then
+   [ ! -e /System/Settings/gobo-sleep-lid-off ] || { log "lid close ignored (gobo-sleep-lid-off)"; exit 0; }
+   lid_closed=0
+   for f in /proc/acpi/button/lid/*/state; do
+      [ -r "$f" ] || continue
+      if grep -qi 'closed' "$f"; then lid_closed=1; break; fi
+   done
+   [ "$lid_closed" = 1 ] || { log "lid event ignored (lid is not closed)"; exit 0; }
+fi
+
+# Prevent concurrent suspend calls and ignore duplicate ACPI events for 3 s after resume
+mkdir -p /Data/Variable/run
+LOCK=/Data/Variable/run/gobo-sleep.lock
+STAMP=/Data/Variable/run/gobo-sleep.resumed
+exec 9>> "$LOCK"
+# 0.13.1 stage 4c: programs started from here get "9>&-" (the lock is not passed on): dhcpcd, started again by gobonet
+# after a resume, kept fd 9 open, and every later sleep in the same boot was refused ("already suspending")
+flock -n 9 || { log "already suspending; ignoring duplicate request"; exit 0; }
+
+now=$(date +%s)
+last_resume=$(cat "$STAMP" 2>/dev/null || echo 0)
+if [[ "$last_resume" =~ ^[0-9]+$ ]] && [ $((now - last_resume)) -lt 3 ]; then
+   log "ignoring sleep request within 3 s of resume"
+   exit 0
+fi
+
+[ -w /sys/power/state ] && grep -qw mem /sys/power/state || die "suspend-to-RAM (mem) is not supported by this kernel/hardware"
+
+envof() {
+   tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n "s/^$2=//p" | head -n 1
+}
+
+# Collect active desktop sessions so we can lock before sleep and heal after resume
+sessions=()
+for pid in $(pgrep -x awesome 2>/dev/null || true); do
+   user=$(stat -c %U "/proc/$pid" 2>/dev/null || true)
+   [ -n "$user" ] && [ "$user" != root ] || continue
+   disp=$(envof "$pid" DISPLAY)
+   [ -n "$disp" ] || continue
+   xauth=$(envof "$pid" XAUTHORITY)
+   dbus=$(envof "$pid" DBUS_SESSION_BUS_ADDRESS)
+   home=$(getent passwd "$user" | cut -d: -f6)
+   [ -d "$home" ] || continue
+   sessions+=("$user|$disp|$xauth|$dbus|$home")
+done
+
+# 0.13.1 stage 4c (docs/android-plan.md 12.3): Android in front on its screen 8 -> the desktop's screen first, so the
+# lock below is what shows on waking (Android is never usable before the unlock); after the unlock Android's key
+# watcher (gobo-android-keys) brings screen 8 back
+android=/Programs/GoboSpin/Current/share/gobo-android/bin/gobo-android
+if [ -x "$android" ]; then
+   out=$("$android" before-sleep 2>&1 9>&- | head -n 3)
+   [ -n "$out" ] && log "$out"
+fi
+
+# 1. Lock every active desktop session BEFORE freezing RAM
+for s in "${sessions[@]}"; do
+   IFS='|' read -r user disp xauth dbus home <<< "$s"
+   if ! pgrep -u "$user" -x xsecurelock >/dev/null 2>&1; then
+      if [ -f "$home/.config/awesome/lock.sh" ]; then
+         log "locking desktop for $user on $disp"
+         env -i PATH="$PATH" HOME="$home" USER="$user" DISPLAY="$disp" \
+            XAUTHORITY="$xauth" DBUS_SESSION_BUS_ADDRESS="$dbus" \
+            su -p -s /bin/sh "$user" -c "sh \"$home/.config/awesome/lock.sh\" >/dev/null 2>&1 &" 9>&-
+         for _ in 1 2 3 4 5 6 7 8 9 10; do
+            pgrep -u "$user" -x xsecurelock >/dev/null 2>&1 && break
+            sleep 0.15
+         done
+      fi
+   fi
+done
+# Brief settle so xsecurelock paints its cover window before X freezes
+[ "${#sessions[@]}" -gt 0 ] && sleep 0.4
+
+# 2. Unload out-of-tree 8852au USB Wi-Fi module if loaded so it cannot block suspend
+unloaded_8852au=0
+if lsmod 2>/dev/null | awk '{print $1}' | grep -qx '8852au'; then
+   log "unloading 8852au before sleep"
+   if modprobe -r 8852au 2>/dev/null; then
+      unloaded_8852au=1
+   fi
+fi
+
+# 3. Choose sleep depth: prefer S3 "deep" if available unless overridden in /System/Settings/gobo-sleep-mode
+if [ -w /sys/power/mem_sleep ]; then
+   want_mode=$(tr -dc 'a-z0-9' < /System/Settings/gobo-sleep-mode 2>/dev/null || true)
+   avail=$(cat /sys/power/mem_sleep 2>/dev/null || true)
+   if [ -n "$want_mode" ] && echo "$avail" | grep -qw "$want_mode"; then
+      echo "$want_mode" > /sys/power/mem_sleep 2>/dev/null || true
+   elif echo "$avail" | grep -qw deep && ! echo "$avail" | grep -q '\[deep\]'; then
+      echo deep > /sys/power/mem_sleep 2>/dev/null || true
+   fi
+   log "suspending (mem_sleep=$(cat /sys/power/mem_sleep 2>/dev/null))"
+else
+   log "suspending (mem)"
+fi
+
+sync
+sleep_rc=0
+echo mem > /sys/power/state 2>/dev/null || sleep_rc=$?
+date +%s > "$STAMP"
+log "resumed (rc=$sleep_rc)"
+
+# 4. Post-resume auto-heal
+if [ "$unloaded_8852au" = 1 ]; then
+   log "reloading 8852au after resume"
+   modprobe 8852au 2>/dev/null || true
+   sleep 1
+fi
+
+[ -x /System/Index/bin/gobo-firewall ] && /System/Index/bin/gobo-firewall refresh >/dev/null 2>&1 || true
+
+for s in "${sessions[@]}"; do
+   IFS='|' read -r user disp xauth dbus home <<< "$s"
+   env -i PATH="$PATH" HOME="$home" USER="$user" DISPLAY="$disp" \
+      XAUTHORITY="$xauth" DBUS_SESSION_BUS_ADDRESS="$dbus" \
+      su -p -s /bin/sh "$user" -c '
+         xset dpms force on >/dev/null 2>&1 || true
+         [ -f "$HOME/.config/awesome/displays.sh" ] && sh "$HOME/.config/awesome/displays.sh" >/dev/null 2>&1 || true
+         command -v gobonet >/dev/null 2>&1 && (sleep 2; gobonet autoconnect >/dev/null 2>&1) &
+         [ -f /Programs/GoboSpin/Current/share/gobo-settings/sound-profile.lua ] && \
+            (sleep 1; . /System/Environment/Cache >/dev/null 2>&1; lua /Programs/GoboSpin/Current/share/gobo-settings/sound-profile.lua --once >/dev/null 2>&1) &
+      ' >/dev/null 2>&1 9>&- || true
+done
+
+exit "$sleep_rc"

@@ -19,7 +19,7 @@ pause() { sleep "${1:-1}"; }
 
 # key chords as PS/2 set-1 scancodes: press all in order, release in reverse order
 declare -A SC=( [win]="e0 5b" [ctrl]="1d" [alt]="38" [shift]="2a" [esc]="01" [tab]="0f"
-                [enter]="1c" [del]="e0 53" [print]="e0 37" [down]="e0 50" [up]="e0 48" [r]="13" [s]="1f" [v]="2f" [p]="19"
+                [enter]="1c" [del]="e0 53" [print]="e0 37" [down]="e0 50" [up]="e0 48" [r]="13" [s]="1f" [t]="14" [v]="2f" [p]="19"
                 [right]="e0 4d" [left]="e0 4b" [end]="e0 4f" )
 rel() { local out=""; for b in $1; do if [ "$b" = e0 ]; then out="$out e0"; else out="$out $(printf '%02x' $((0x$b | 0x80)))"; fi; done; echo $out; }
 keys() {   # keys win shift tab
@@ -203,11 +203,11 @@ scenario() {
                         steps '@k esc'
                         is power-keys-closed 'return tostring(require("spin.power").is_open())' 'false'
                         check power-keys ;;
-   power-enter)         # 0.8.2: End + Enter ran the last entry (Settings). 0.9.5: the card has 4 entries and
-                        # the last is "Shut down", so only End is pressed (selection on 4), then Escape
+   power-enter)         # 0.8.2: End + Enter ran the last entry (Settings). 0.11.5: the card has 5 entries
+                        # (Lock, Sleep, Log out, Restart, Shut down), so only End is pressed (selection on 5), then Escape
                         steps '@k ctrl alt del' '@k end'
-                        is power-enter-count 'return tostring(require("spin.power").count())' '"4"'
-                        is power-enter-last 'return tostring(require("spin.power").selected())' '"4"'
+                        is power-enter-count 'return tostring(require("spin.power").count())' '"5"'
+                        is power-enter-last 'return tostring(require("spin.power").selected())' '"5"'
                         steps '@k esc'
                         is power-enter-closed 'return tostring(require("spin.power").is_open())' 'false'
                         check power-enter ;;
@@ -224,6 +224,36 @@ scenario() {
                         steps 'return T.click_pos("showdesk")'
                         is show-desktop-back 'return tostring(T.find("inputtest").minimized or T.find("zenity").minimized)' 'false'
                         check show-desktop ;;
+   pcmanfm-csd-tabs)    # 0.11.6: PCManFM uses GtkHeaderBar (requests_no_titlebar=true) with our flat _ [] x
+                        # buttons, [] + top-bar double-click maximize & restore (ewmh merge_maximization fix),
+                        # Ctrl+T opens a second tab, and dragging it out detaches into a second CSD window
+                        L 'require("awful").spawn("pcmanfm --new-win /Users/lab") return 1' > /dev/null; pause 2
+                        is pcmanfm-csd-no-tb 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then c:raise() client.focus = c c.maximized = false return tostring(c.requests_no_titlebar) end end return "none"' 'true'
+                        pause 0.5
+                        # Click [] to maximize, click [] again to restore
+                        L 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then local g = c:geometry() T.click(g.x + g.width - 69, g.y + 16) return 1 end end return 0' > /dev/null; pause 1
+                        is pcmanfm-csd-max-btn 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then return tostring(c.maximized) end end return "none"' 'true'
+                        L 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then local g = c:geometry() T.click(g.x + g.width - 69, g.y + 16) return 1 end end return 0' > /dev/null; pause 1
+                        is pcmanfm-csd-unmax-btn 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then return tostring(c.maximized) end end return "none"' 'false'
+                        # Double-click empty HeaderBar space to maximize, double-click again to restore
+                        L 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then local g = c:geometry() T.click(g.x + 500, g.y + 16) T.click(g.x + 500, g.y + 16) return 1 end end return 0' > /dev/null; pause 1
+                        is pcmanfm-csd-dbl-max 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then return tostring(c.maximized) end end return "none"' 'true'
+                        L 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then local g = c:geometry() T.click(g.x + 500, g.y + 16) T.click(g.x + 500, g.y + 16) return 1 end end return 0' > /dev/null; pause 1
+                        is pcmanfm-csd-dbl-unmax 'for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then return tostring(c.maximized) end end return "none"' 'false'
+                        steps '@k ctrl t'; pause 1
+                        L 'local pm for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then pm = c break end end
+                           if not pm then return "none" end
+                           local g = pm:geometry()
+                           T._pm_drag = { x0 = g.x + 105, y0 = g.y + 100, x1 = math.min(screen.primary.geometry.width - 40, g.x + g.width + 120), y1 = math.min(screen.primary.geometry.height - 80, g.y + 320) }
+                           T.move(T._pm_drag.x0, T._pm_drag.y0)
+                           root.fake_input("button_press", 1)
+                           return "pressed"' > /dev/null; sleep 0.25
+                        L 'if T._pm_drag then T.move(T._pm_drag.x0 + 30, T._pm_drag.y0 + 30) end return 1' > /dev/null; sleep 0.25
+                        L 'if T._pm_drag then T.move(T._pm_drag.x1, T._pm_drag.y1) end return 1' > /dev/null; sleep 0.25
+                        L 'root.fake_input("button_release", 1) return 1' > /dev/null; pause 2
+                        is pcmanfm-csd-detach 'local n, ok = 0, true for _, c in ipairs(client.get()) do if c.class == "Pcmanfm" and c.type == "normal" then n = n + 1; ok = ok and (c.requests_no_titlebar == true) end end return tostring(n >= 2 and ok)' 'true'
+                        L 'T.close_strays() return 1' > /dev/null; pause 1
+                        check pcmanfm-csd-tabs ;;
    *) echo "unknown scenario $1"; return 1 ;;
    esac
 }
@@ -233,7 +263,7 @@ ALL="plain menu-click-client menu-click-desktop menu-click-gtk menu-click-taskba
      search-twice search-power power-click-out power-escape tasklist-menu net-menu usb-menu window-menu
      hotkeys-click hotkeys-key alttab alttab-twice desktops desktops-escape shot-menu shot-escape clip-menu
      two-popups panic-in-menu shot-print-in-menu shot-card-in-menu win-tap win-hold
-     power-keys show-desktop power-enter desktop-menu"
+     power-keys show-desktop power-enter desktop-menu pcmanfm-csd-tabs"
 
 setup
 for s in ${*:-$ALL}; do scenario "$s"; done

@@ -703,7 +703,7 @@ local function finish_ok(desktop_path, desktop_id, who)
    open_target = desktop_path
    desktop_reload(pin_check.active and desktop_id or nil)
    show_done("<b>" .. GLib.markup_escape_text(P.name, -1) .. "</b> is installed " .. who .. ".",
-      (menu_check.active and "It is in the start menu" or "It is not in the start menu (Settings > Software lists it)")
+      (menu_check.active and "It is in the start menu" or "It is not in the start menu (Settings > Software > Installed apps lists it)")
       .. (pin_check.active and " and pinned to the taskbar." or ".") .. (result.notice and ("\n" .. result.notice) or ""))
 end
 

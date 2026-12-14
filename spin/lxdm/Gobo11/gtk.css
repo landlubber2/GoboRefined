@@ -6,11 +6,19 @@
 	background-position: center;
 }
 
-#time {
+/* 0.13.3: the clock (#time) sits in the bottom bar, centred, no box behind it; #time_space keeps the top row's
+   height so nothing else moves */
+#time_space {
+	font-family: Inter;
+	font-size: 22px;
+	margin-top: 24px;
+}
+
+#bottom_pane #time {
 	font-family: Inter;
 	font-size: 22px;
 	color: #ffffff;
-	margin-top: 24px;
+	background: none;
 }
 
 #prompt {

@@ -1,4 +1,5 @@
--- Bluetooth (0.8.2, experimental). BlueZ 5.54 is part of 017.01: bluetoothd starts at boot (stock
+-- Bluetooth (BlueZ 5.88): bluetoothd starts at boot (BootScripts task "Bluetooth Start");
+-- PulseAudio Bluetooth audio uses SBC.
 -- task "Bluetooth Start", which also powers the adapter on) and the D-Bus policy lets every user
 -- talk to it, so this page drives `bluetoothctl` as the user:
 --   * one long-running bluetoothctl (stdin/stdout pipes) runs the commands (power, scan, pair,
@@ -50,7 +51,7 @@ end
 function P.build(C)
    local Gtk, GLib, Gio = C.Gtk, C.GLib, C.Gio
    local outer, box = C.page("Bluetooth", "Connect mice, keyboards, phones and other devices without a cable.")
-   box:pack_start(C.text("Experimental: pairing is confirmed on one laptop; sound over Bluetooth (new in 0.8.5) is not yet tested on real hardware.", "dim-label"), false, false, 0)
+   box:pack_start(C.text("Supports mice, keyboards, file transfer and Bluetooth audio (SBC).", "dim-label"), false, false, 0)
 
    local sw = Gtk.Switch { valign = Gtk.Align.CENTER }
    local vis_sw = Gtk.Switch { valign = Gtk.Align.CENTER }

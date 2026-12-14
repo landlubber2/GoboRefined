@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+# GoboRefined P4 / 0.13.4: check signed index.json and install system updates online.
+#   gobo-update-check status                       (instant, no network, works as any user)
+#   gobo-update-check check [--url BASE]           (fetch index.json + .sig, verify with project pubkey)
+#   gobo-update-check install-online [--url BASE]  (root: verify index, download .update, check sha256, gobo-update)
+#   gobo-update-check auto-run                     (at most once per 24h; called quietly at boot)
+set -euo pipefail
+
+STATE_DIR="/Data/Variable/lib/gobo-update"
+STATE_FILE="$STATE_DIR/index-status.env"
+PUBKEY="/Programs/GoboSpin/Current/share/gobo-update/update-signing.pub.pem"
+SPIN_VER_FILE="/Programs/GoboSpin/Current/share/spin-version"
+KERNEL_EOL_FILE="/Programs/GoboSpin/Current/share/gobo-update/kernel-eol"
+URL_CONF="/System/Settings/gobo-update-index.url"
+DEFAULT_BASE_URL="https://files.goborefined.org"
+
+installed_version() {
+   head -n 1 "$SPIN_VER_FILE" 2>/dev/null | tr -dc '0-9A-Za-z.-' || echo "?"
+}
+
+default_kernel_eol() {
+   head -n 1 "$KERNEL_EOL_FILE" 2>/dev/null | tr -dc '0-9-' || echo ""
+}
+
+# Load cached state safely (key=value lines only)
+load_state() {
+   C_LAST_CHECK="" C_LAST_TS="0" C_LAST_STATUS="never" C_LATEST_VER="" C_LATEST_REL=""
+   C_LATEST_NOTES="" C_LATEST_URL="" C_LATEST_SHA="" C_LATEST_BYTES="" C_KERNEL_EOL="" C_LAST_ERROR=""
+   [ -r "$STATE_FILE" ] || return 0
+   while IFS='=' read -r k v; do
+      case "$k" in
+         last_check)      C_LAST_CHECK="$v" ;;
+         last_ts)         C_LAST_TS="$v" ;;
+         last_status)     C_LAST_STATUS="$v" ;;
+         latest_version)  C_LATEST_VER="$v" ;;
+         latest_released) C_LATEST_REL="$v" ;;
+         latest_notes)    C_LATEST_NOTES="$v" ;;
+         latest_url)      C_LATEST_URL="$v" ;;
+         latest_sha256)   C_LATEST_SHA="$v" ;;
+         latest_bytes)    C_LATEST_BYTES="$v" ;;
+         kernel_eol)      C_KERNEL_EOL="$v" ;;
+         last_error)      C_LAST_ERROR="$v" ;;
+      esac
+   done < "$STATE_FILE"
+}
+
+save_state() {
+   local tmp
+   mkdir -p "$STATE_DIR"
+   chmod 755 "$STATE_DIR"
+   tmp=$(mktemp "$STATE_DIR/.index-status.XXXXXX")
+   {
+      printf 'last_check=%s\n'      "$C_LAST_CHECK"
+      printf 'last_ts=%s\n'         "$C_LAST_TS"
+      printf 'last_status=%s\n'     "$C_LAST_STATUS"
+      printf 'latest_version=%s\n'  "$C_LATEST_VER"
+      printf 'latest_released=%s\n' "$C_LATEST_REL"
+      printf 'latest_notes=%s\n'    "$C_LATEST_NOTES"
+      printf 'latest_url=%s\n'      "$C_LATEST_URL"
+      printf 'latest_sha256=%s\n'   "$C_LATEST_SHA"
+      printf 'latest_bytes=%s\n'    "$C_LATEST_BYTES"
+      printf 'kernel_eol=%s\n'      "$C_KERNEL_EOL"
+      printf 'last_error=%s\n'      "$C_LAST_ERROR"
+   } > "$tmp"
+   chmod 644 "$tmp"
+   mv -f "$tmp" "$STATE_FILE"
+}
+
+cmd_status() {
+   load_state
+   local cur krel kver kseries keol
+   cur=$(installed_version)
+   krel=$(uname -r)
+   kver="${krel%%-*}"
+   kseries=$(printf '%s' "$kver" | awk -F. '{print $1"."$2}')
+   keol="$C_KERNEL_EOL"
+   [ -n "$keol" ] || keol=$(default_kernel_eol)
+   printf 'system_installed=%s\n' "$cur"
+   printf 'kernel_running=%s\n'   "$kver"
+   printf 'kernel_series=%s\n'    "$kseries"
+   printf 'kernel_eol=%s\n'       "$keol"
+   printf 'last_check=%s\n'       "$C_LAST_CHECK"
+   printf 'last_status=%s\n'      "$C_LAST_STATUS"
+   printf 'latest_version=%s\n'   "$C_LATEST_VER"
+   printf 'latest_released=%s\n'  "$C_LATEST_REL"
+   printf 'latest_notes=%s\n'     "$C_LATEST_NOTES"
+   printf 'latest_url=%s\n'       "$C_LATEST_URL"
+   printf 'latest_sha256=%s\n'    "$C_LATEST_SHA"
+   printf 'latest_bytes=%s\n'     "$C_LATEST_BYTES"
+   printf 'last_error=%s\n'       "$C_LAST_ERROR"
+}
+
+ver_gt() {
+   # Return 0 if $1 > $2 using numeric dot-separated comparison
+   python3 -I - "$1" "$2" <<'PY'
+import re, sys
+def key(v):
+    return [int(x) if x.isdigit() else x for x in re.split(r'[.-]', v)]
+sys.exit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)
+PY
+}
+
+cmd_check() {
+   local base_url="${GOBO_UPDATE_INDEX_URL:-}"
+   while [ $# -gt 0 ]; do
+      case "$1" in
+         --url) base_url="$2"; shift 2 ;;
+         *) echo "gobo-update-check: unknown option '$1'" >&2; exit 1 ;;
+      esac
+   done
+   if [ -z "$base_url" ] && [ -r "$URL_CONF" ]; then
+      base_url=$(head -n 1 "$URL_CONF" | tr -d ' \t\r\n')
+   fi
+   [ -n "$base_url" ] || base_url="$DEFAULT_BASE_URL"
+   base_url="${base_url%/}"
+
+   [ -r "$PUBKEY" ] || { echo "gobo-update-check: missing public key $PUBKEY" >&2; exit 1; }
+
+   load_state
+   local now_str now_ts cur
+   now_str=$(date '+%Y-%m-%d %H:%M')
+   now_ts=$(date '+%s')
+   cur=$(installed_version)
+
+   IDX_TMP=$(mktemp -d /Data/Variable/tmp/gobo-idx.XXXXXX)
+   trap 'rm -rf "${IDX_TMP:-}"' EXIT
+
+   if ! curl -fsSL --max-time 15 -o "$IDX_TMP/index.json" "$base_url/index.json" 2>"$IDX_TMP/curl.err" || \
+      ! curl -fsSL --max-time 15 -o "$IDX_TMP/index.json.sig" "$base_url/index.json.sig" 2>>"$IDX_TMP/curl.err"; then
+      C_LAST_CHECK="$now_str"
+      C_LAST_TS="$now_ts"
+      C_LAST_STATUS="offline"
+      C_LAST_ERROR="Could not reach update server"
+      [ "$(id -u)" -eq 0 ] && save_state
+      echo "OFFLINE could not reach $base_url"
+      return 1
+   fi
+
+   if ! base64 -d "$IDX_TMP/index.json.sig" > "$IDX_TMP/sig.bin" 2>/dev/null || \
+      ! openssl dgst -sha256 -verify "$PUBKEY" -signature "$IDX_TMP/sig.bin" "$IDX_TMP/index.json" >/dev/null 2>&1; then
+      C_LAST_CHECK="$now_str"
+      C_LAST_TS="$now_ts"
+      C_LAST_STATUS="bad-signature"
+      C_LAST_ERROR="Signature verification failed"
+      [ "$(id -u)" -eq 0 ] && save_state
+      echo "BAD-SIGNATURE index.json signature verification FAILED"
+      return 2
+   fi
+
+   # Parse verified JSON safely (schema == 1, clean fields)
+   local parsed
+   if ! parsed=$(python3 -I - "$IDX_TMP/index.json" <<'PY'
+import json, re, sys
+with open(sys.argv[1], 'r', encoding='utf-8') as f:
+    d = json.load(f)
+if d.get('schema') != 1:
+    sys.exit(2)
+sys_info = d.get('system') or {}
+ker_info = d.get('kernel') or {}
+ver = str(sys_info.get('version') or '')
+rel = str(sys_info.get('released') or '')
+notes = str(sys_info.get('notes') or '').replace('\n', ' ').replace('\r', ' ').strip()[:160]
+url = str(sys_info.get('update_url') or '').strip()
+sha = str(sys_info.get('update_sha256') or '').strip().lower()
+ubytes = sys_info.get('update_bytes')
+ubytes_s = str(int(ubytes)) if isinstance(ubytes, int) and ubytes > 0 else ''
+keol = str(ker_info.get('eol') or '')
+if not re.match(r'^[0-9A-Za-z.-]+$', ver):
+    sys.exit(3)
+if rel and not re.match(r'^[0-9-]+$', rel):
+    rel = ''
+if sha and not re.match(r'^[0-9a-f]{64}$', sha):
+    sha = ''
+if keol and not re.match(r'^[0-9-]+$', keol):
+    keol = ''
+print(ver)
+print(rel)
+print(notes)
+print(url)
+print(keol)
+print(sha)
+print(ubytes_s)
+PY
+   ); then
+      C_LAST_CHECK="$now_str"
+      C_LAST_TS="$now_ts"
+      C_LAST_STATUS="bad-signature"
+      C_LAST_ERROR="Invalid index.json format"
+      [ "$(id -u)" -eq 0 ] && save_state
+      echo "BAD-FORMAT invalid index.json"
+      return 2
+   fi
+
+   local l_ver l_rel l_notes l_url l_keol l_sha l_bytes
+   l_ver=$(printf '%s\n' "$parsed" | sed -n '1p')
+   l_rel=$(printf '%s\n' "$parsed" | sed -n '2p')
+   l_notes=$(printf '%s\n' "$parsed" | sed -n '3p')
+   l_url=$(printf '%s\n' "$parsed" | sed -n '4p')
+   l_keol=$(printf '%s\n' "$parsed" | sed -n '5p')
+   l_sha=$(printf '%s\n' "$parsed" | sed -n '6p')
+   l_bytes=$(printf '%s\n' "$parsed" | sed -n '7p')
+
+   C_LAST_CHECK="$now_str"
+   C_LAST_TS="$now_ts"
+   C_LATEST_VER="$l_ver"
+   C_LATEST_REL="$l_rel"
+   C_LATEST_NOTES="$l_notes"
+   C_LATEST_URL="$l_url"
+   C_LATEST_SHA="$l_sha"
+   C_LATEST_BYTES="$l_bytes"
+   [ -n "$l_keol" ] && C_KERNEL_EOL="$l_keol"
+   C_LAST_ERROR=""
+
+   if ver_gt "$l_ver" "$cur"; then
+      C_LAST_STATUS="update-available"
+      [ "$(id -u)" -eq 0 ] && save_state
+      echo "UPDATE-AVAILABLE $cur -> $l_ver ($l_rel)"
+   else
+      C_LAST_STATUS="up-to-date"
+      [ "$(id -u)" -eq 0 ] && save_state
+      echo "UP-TO-DATE $cur (latest $l_ver)"
+   fi
+}
+
+cmd_install_online() {
+   [ "$(id -u)" -eq 0 ] || { echo "gobo-update-check: install-online must be run as root" >&2; exit 1; }
+   local base_url="${GOBO_UPDATE_INDEX_URL:-}"
+   local check_args=()
+   while [ $# -gt 0 ]; do
+      case "$1" in
+         --url) base_url="$2"; check_args+=(--url "$2"); shift 2 ;;
+         *) echo "gobo-update-check: unknown option '$1'" >&2; exit 1 ;;
+      esac
+   done
+
+   echo "Checking signed release index..."
+   local check_out rc=0
+   check_out=$(cmd_check "${check_args[@]}") || rc=$?
+   echo "$check_out"
+   if [ "$rc" -ne 0 ]; then
+      return "$rc"
+   fi
+
+   load_state
+   if [ "$C_LAST_STATUS" != "update-available" ]; then
+      echo "Already up to date."
+      return 0
+   fi
+
+   local l_ver="$C_LATEST_VER" l_url="$C_LATEST_URL" l_sha="$C_LATEST_SHA" l_bytes="$C_LATEST_BYTES"
+   [ -n "$l_ver" ] || { echo "gobo-update-check: missing version in index.json" >&2; return 1; }
+   [ -n "$l_url" ] || { echo "gobo-update-check: missing update_url in index.json" >&2; return 1; }
+   [[ "$l_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "gobo-update-check: missing or invalid update_sha256 in index.json" >&2; return 1; }
+
+   # Allow https:// always; allow http://127.0.0.1: only when --url points at local loopback (VM tests)
+   case "$l_url" in
+      https://*) ;;
+      http://127.0.0.1:*|http://localhost:*)
+         case "$base_url" in
+            http://127.0.0.1:*|http://localhost:*) ;;
+            *) echo "gobo-update-check: refusing non-HTTPS update_url: $l_url" >&2; return 1 ;;
+         esac ;;
+      *) echo "gobo-update-check: refusing non-HTTPS update_url: $l_url" >&2; return 1 ;;
+   esac
+   [[ "$l_url" != *[[:space:][:cntrl:]]* ]] || { echo "gobo-update-check: invalid characters in update_url" >&2; return 1; }
+
+   # Check free space in /Data/Variable/tmp before downloading
+   if [[ "$l_bytes" =~ ^[0-9]+$ ]] && [ "$l_bytes" -gt 0 ]; then
+      local avail_kb need_kb
+      avail_kb=$(df -Pk /Data/Variable/tmp | awk 'NR==2 { print $4 }')
+      need_kb=$(( (l_bytes / 1024) + 524288 ))
+      if [ -n "$avail_kb" ] && [ "$avail_kb" -lt "$need_kb" ]; then
+         echo "gobo-update-check: not enough free space in /Data/Variable/tmp to download update (need ~$((need_kb/1024)) MB, have $((avail_kb/1024)) MB)" >&2
+         return 1
+      fi
+   fi
+
+   DL_TMP=$(mktemp -d /Data/Variable/tmp/gobo-online.XXXXXX)
+   chmod 700 "$DL_TMP"
+   local dst="$DL_TMP/GoboRefined-${l_ver}.update"
+   local prog_pid=""
+   cleanup_dl() {
+      [ -n "${prog_pid:-}" ] && kill "$prog_pid" 2>/dev/null || true
+      rm -rf --one-file-system -- "${DL_TMP:-}"
+   }
+   trap cleanup_dl EXIT
+
+   local total_mb=""
+   if [[ "$l_bytes" =~ ^[0-9]+$ ]] && [ "$l_bytes" -gt 0 ]; then
+      total_mb=$(( (l_bytes + 524288) / 1048576 ))
+      echo "Downloading GoboRefined ${l_ver} (${total_mb} MB) from ${l_url}..."
+   else
+      echo "Downloading GoboRefined ${l_ver} from ${l_url}..."
+   fi
+
+   (
+      while true; do
+         sleep 3
+         if [ -f "$dst" ]; then
+            local got
+            got=$(stat -c '%s' "$dst" 2>/dev/null || echo 0)
+            local got_mb=$(( got / 1048576 ))
+            if [ -n "$total_mb" ] && [ "$total_mb" -gt 0 ]; then
+               local pct=$(( got * 100 / l_bytes ))
+               [ "$pct" -gt 100 ] && pct=100
+               echo "Downloading... ${got_mb} MB / ${total_mb} MB (${pct}%)"
+            else
+               echo "Downloading... ${got_mb} MB"
+            fi
+         fi
+      done
+   ) &
+   prog_pid=$!
+
+   local curl_rc=0
+   curl -fSL --retry 3 --connect-timeout 20 --no-progress-meter -o "$dst" "$l_url" || curl_rc=$?
+   kill "$prog_pid" 2>/dev/null || true
+   wait "$prog_pid" 2>/dev/null || true
+   prog_pid=""
+
+   if [ "$curl_rc" -ne 0 ] || [ ! -s "$dst" ]; then
+      echo "gobo-update-check: download failed (curl exit $curl_rc)" >&2
+      return 1
+   fi
+   chmod 600 "$dst"
+
+   echo "Verifying SHA-256 checksum..."
+   local got_sha
+   got_sha=$(sha256sum "$dst" | awk '{ print tolower($1) }')
+   if [ "$got_sha" != "$l_sha" ]; then
+      echo "gobo-update-check: SHA-256 MISMATCH! Expected $l_sha, got $got_sha" >&2
+      return 2
+   fi
+   echo "SHA-256 verified OK."
+
+   echo "Installing GoboRefined ${l_ver} into the inactive system slot..."
+   gobo-update --yes "$dst"
+}
+
+cmd_auto_run() {
+   [ "$(id -u)" -eq 0 ] || exit 0
+   load_state
+   local now_ts elapsed
+   now_ts=$(date '+%s')
+   elapsed=$(( now_ts - ${C_LAST_TS:-0} ))
+   [ "$elapsed" -ge 86400 ] || exit 0
+   cmd_check >/dev/null 2>&1 || true
+}
+
+case "${1:-}" in
+   status)         shift; cmd_status "$@" ;;
+   check)          shift; cmd_check "$@" ;;
+   install-online) shift; cmd_install_online "$@" ;;
+   auto-run)       shift; cmd_auto_run "$@" ;;
+   *)
+      echo "usage: gobo-update-check status | check [--url BASE] | install-online [--url BASE] | auto-run" >&2
+      exit 1 ;;
+esac

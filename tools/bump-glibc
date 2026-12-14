@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# tools/bump-glibc — check or refresh the pinned glibc release/2.38/master branch patch (P7).
+#
+# Usage:
+#   bash tools/bump-glibc            # dry-run: compare pinned patch vs upstream release/2.38/master
+#   bash tools/bump-glibc --apply    # fetch upstream commits, write new patch, remove old patch, update manifest comment
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+PATCH_DIR="$REPO/spin/patches"
+MANIFEST="$REPO/build/sources.manifest"
+UPSTREAM="https://sourceware.org/git/glibc.git"
+SERIES="${GLIBC_SERIES:-2.38}"
+BRANCH="refs/heads/release/${SERIES}/master"
+BASE_TAG="refs/tags/glibc-${SERIES}"
+
+APPLY=0
+for arg in "$@"; do
+   case "$arg" in
+      --apply) APPLY=1 ;;
+      -h|--help)
+         sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+         exit 0 ;;
+      *) echo "bump-glibc: unknown option '$arg'" >&2; exit 1 ;;
+   esac
+done
+
+shopt -s nullglob
+patches=("$PATCH_DIR"/glibc-"$SERIES"-branch-*.patch)
+shopt -u nullglob
+if [ "${#patches[@]}" -ne 1 ]; then
+   echo "bump-glibc: expected exactly 1 patch matching glibc-${SERIES}-branch-*.patch, found ${#patches[@]}" >&2
+   exit 1
+fi
+CUR_PATCH="${patches[0]}"
+CUR_BASE="$(basename "$CUR_PATCH")"
+CUR_SHORT="$(echo "$CUR_BASE" | sed -E "s/^glibc-${SERIES}-branch-([0-9a-f]+)\.patch$/\1/")"
+CUR_FULL="$(grep -oE '[0-9a-f]{40}' "$CUR_PATCH" | head -n 1 || true)"
+
+TIP_LINE="$(git ls-remote "$UPSTREAM" "$BRANCH" | head -n 1)"
+TIP_FULL="$(echo "$TIP_LINE" | awk '{print $1}')"
+if [ -z "$TIP_FULL" ]; then
+   echo "bump-glibc: failed to query $UPSTREAM ($BRANCH)" >&2
+   exit 1
+fi
+TIP_SHORT="${TIP_FULL:0:8}"
+
+echo "Series:   glibc $SERIES ($BRANCH)"
+echo "Pinned:   $CUR_SHORT (${CUR_FULL:-unknown})  [$CUR_BASE]"
+echo "Upstream: $TIP_SHORT ($TIP_FULL)"
+
+if [ "$CUR_SHORT" = "$TIP_SHORT" ] || [ "$CUR_FULL" = "$TIP_FULL" ]; then
+   echo "Status:   up to date (nothing to do)"
+   exit 0
+fi
+
+echo "Status:   update available ($CUR_SHORT -> $TIP_SHORT)"
+if [ "$APPLY" -eq 0 ]; then
+   echo "Dry-run only. Re-run with --apply to regenerate spin/patches/glibc-${SERIES}-branch-${TIP_SHORT}.patch."
+   exit 0
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+git -C "$TMP" init -q --bare
+echo "Fetching $BASE_TAG and $BRANCH from $UPSTREAM ..."
+git -C "$TMP" fetch -q --filter=blob:none "$UPSTREAM" "${BASE_TAG}:${BASE_TAG}" "${BRANCH}:${BRANCH}"
+
+COUNT="$(git -C "$TMP" rev-list --count "${BASE_TAG}..${BRANCH}")"
+TIP_DATE="$(git -C "$TMP" log -1 --format='%cs' "$TIP_FULL")"
+
+if [ -n "$CUR_FULL" ] && git -C "$TMP" cat-file -e "${CUR_FULL}^{commit}" 2>/dev/null; then
+   echo "New commits ($CUR_SHORT..$TIP_SHORT):"
+   git -C "$TMP" log --oneline "${CUR_FULL}..${TIP_FULL}" | sed 's/^/  /'
+fi
+
+NEW_PATCH="$PATCH_DIR/glibc-${SERIES}-branch-${TIP_SHORT}.patch"
+{
+   cat <<EOF
+GoboRefined: fixes of the glibc ${SERIES} stable branch (release/${SERIES}/master) on top of the glibc-${SERIES} release.
+Made with: git diff --binary --full-index glibc-${SERIES} ${TIP_FULL}
+in ${UPSTREAM} (branch tip of ${TIP_DATE}, ${COUNT} commits).
+Licence: as glibc (LGPL-2.1-or-later and others, see the glibc COPYING files).
+
+EOF
+   git -C "$TMP" diff --binary --full-index "$BASE_TAG" "$TIP_FULL"
+} > "$NEW_PATCH"
+
+rm -f "$CUR_PATCH"
+sed -i -E "s|glibc-${SERIES}-branch-[0-9a-f]+\.patch|glibc-${SERIES}-branch-${TIP_SHORT}.patch|g" "$MANIFEST"
+sed -i -E "s|[0-9]+ commits through [0-9]{4}-[0-9]{2}-[0-9]{2}|${COUNT} commits through ${TIP_DATE}|g" "$MANIFEST"
+
+echo "Wrote:    $NEW_PATCH ($(wc -l < "$NEW_PATCH") lines)"
+echo "Removed:  $CUR_PATCH"
+echo "Updated:  $MANIFEST"
+echo "Next:     bash tools/pipeline release --version <NEXT_VERSION>"

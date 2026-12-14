@@ -7,4 +7,6 @@ account   include     system-account
 session   required    pam_env.so
 session   required    pam_limits.so
 session   include     system-session
+# 0.13.3: the desktop session is registered with elogind (session tracking for Polkit); "-" = skipped if missing
+-session  optional    pam_elogind.so
 password  include     system-password

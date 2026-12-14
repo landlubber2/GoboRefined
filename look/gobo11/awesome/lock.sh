@@ -15,4 +15,7 @@ export XSECURELOCK_PASSWORD_PROMPT=asterisks
 # showing through; this mode covers the whole screen. (Trade-off: a desktop
 # notification can briefly appear above the lock screen.)
 export XSECURELOCK_NO_COMPOSITE=1
+# 0.13.1 stage 4c (Safe FPS, docs/android-plan.md 12.2): a paused Linux desktop is switched on again with the lock
+# (in the background: the lock itself does not wait for it)
+awesome-client 'if spin_android and spin_android.resume_linux then spin_android.resume_linux() end' > /dev/null 2>&1 &
 exec xsecurelock

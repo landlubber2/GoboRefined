@@ -8,6 +8,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 S() { "$here/ssh.sh" "$1"; }
 pass=0 fail=0
 ok() { if echo "$2" | grep -q -- "$3"; then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1: got [$2], want /$3/"; fail=$((fail+1)); fi; }
+# 0.13.3: "no" was used by the 0.13.2 network checks but never defined (those four checks did not run)
+no() { if echo "$2" | grep -q -- "$3"; then echo "FAIL $1: got [$2], must not match /$3/"; fail=$((fail+1)); else echo "PASS $1"; pass=$((pass+1)); fi; }
 
 sed -n 's/^USER_PASSWORD=//p' "$here/serve/lab-answers.env" | sed -e "s/^['\"]//" -e "s/['\"]\$//" | tr -d '\r\n' |
    S 'd=$(mktemp -d /tmp/settest.XXXXXX); chown lab $d; chmod 700 $d; cat > $d/pw; chown lab $d/pw; chmod 600 $d/pw
@@ -67,5 +69,50 @@ ok "temporary user gets its own group" "$(HIN "printf 'Temp Person\n'; cat $D/te
 ok "remove user removes its own group" "$(H remove-user tmpuser delete-home; S 'grep -c ^tmpuser: /System/Settings/group; tail -n 1 /Data/Variable/log/gobo-settings.log')" "group removed: tmpuser"
 ok "same login can be added again" "$(HIN "printf 'Temp Person\n'; cat $D/testpw; echo" add-user tmpuser standard)" "added tmpuser"
 ok "the group is kept while someone else is in it" "$(S 'gpasswd -a tester tmpuser > /dev/null'; H remove-user tmpuser delete-home; S 'grep -c ^tmpuser: /System/Settings/group; groupdel tmpuser')" "^1$"
+# 0.13.2: Settings > Network layout (built as lab on the lab desktop by vm/settings-net-page.lua):
+# saved networks with Mark as trusted / Use as untrusted next to Forget, a trusted network that is
+# no longer saved still listed, a plain "Advanced:" heading and one collapsed expander per section
+S "cat > $D/netpage.lua; chmod 644 $D/netpage.lua" < "$here/settings-net-page.lua"
+S "mkdir -p $D/home/.cache/GoboNet/wifi; printf 'network={\n\tssid=\"Lab Trust\"\n\tpsk=00\n}\n' > $D/home/.cache/GoboNet/wifi/LabTrust-1; chown -R lab $D/home"
+H net-trust trust wifi:476f6e65204e6574 > /dev/null   # "Gone Net": trusted, not saved
+NP() { S "d=\$(tr '\0' '\n' < /proc/\$(pgrep -u lab -x awesome | head -1)/environ | sed -n 's/^DISPLAY=//p'); cd /tmp; su lab -c \"DISPLAY=\$d XAUTHORITY=/Users/lab/.Xauthority HOME=$D/home lua $D/netpage.lua $D/askpass $*\" 2>&1 | grep -v GIRepository | tr '\n' '~'"; }
+out=$(NP)
+ok "network page: saved network row with state, Mark as trusted and Forget" "$out" "~L:Lab Trust~L:Public~B:Mark as trusted|Safe home network. Use for a more seamless experience.|true~B:Forget|"
+ok "network page: trusted network no longer saved is listed and can be untrusted" "$out" "~L:Wi-Fi Gone Net   (not saved)~L:Trusted~B:Use as untrusted|For public and office networks.|true~"
+no "network page: no Trusted networks section any more" "$out" "H:Trusted networks"
+no "network page: Advanced is not an expander" "$out" "E:Advanced"
+ok "network page: plain heading Advanced: after the networks" "$out" "B:Forget|.*~H:Advanced:~E:Adapters"
+ok "network page: four collapsed expanders in order" "$out" "~E:Adapters (info)|false~.*~E:Firewall|false~.*~E:Private DNS|false~.*~E:Wi-Fi with username and password (eduroam)|false~"
+ok "network page: open ports are under Firewall" "$out" "~E:Firewall|false~>.*>H:Open ports~.*~E:Private DNS"
+out=$(NP click wifi:4c6162205472757374)
+ok "Mark as trusted from the list: firewall state" "$(S 'cat /Data/Variable/lib/gobo-settings/trusted-networks')" "^wifi:4c6162205472757374"
+ok "Mark as trusted from the list: row becomes Use as untrusted" "${out#*== after}" "~L:Lab Trust~L:Trusted~B:Use as untrusted|For public and office networks.|true~B:Forget|"
+out=$(NP click wifi:476f6e65204e6574)
+no "Use as untrusted on a not-saved network: firewall state" "$(S 'cat /Data/Variable/lib/gobo-settings/trusted-networks')" "wifi:476f6e65204e6574"
+no "Use as untrusted on a not-saved network: row gone" "${out#*== after}" "Gone Net"
+H net-trust untrust wifi:4c6162205472757374 > /dev/null
+S "rm -rf $D/home $D/netpage.lua"
+# 0.13.3: Settings > Software = 3 tiles; Installed apps > Install... holds every way to install (built as lab by
+# vm/settings-software-page.lua: main.lua without its main loop, on the page Installed apps)
+S "cat > $D/swpage.lua; chmod 644 $D/swpage.lua" < "$here/settings-software-page.lua"
+SW=$(S "h=\$(mktemp -d /tmp/swh.XXXXXX); chown lab \$h; d=\$(tr '\0' '\n' < /proc/\$(pgrep -u lab -x awesome | head -1)/environ | sed -n 's/^DISPLAY=//p'); cd /tmp; su lab -c \"DISPLAY=\$d XAUTHORITY=/Users/lab/.Xauthority HOME=\$h lua $D/swpage.lua\" 2>&1 | grep -v GIRepository | tr '\n' '~'; rm -rf \$h")
+ok "software: three tiles Updates, Installed apps, Android" "$SW" "~TILES:Software:Updates|Installed apps|Android~"
+no "software: no tile Rolling apps or Install from file" "$SW" "TILES:Software:[^~]*\(Rolling apps\|Install from file\)"
+ok "software: Install... button usable" "$SW" "~BUTTON:Install…|true~"
+ok "software: Install... menu entries in order" "$SW" "~ENTRY:Program from an archive (.tar, .tar.gz, .zip)…|true|.*~ENTRY:AppImage…|true|.*~ENTRY:GoboLinux package from a folder or FTP…|true|.*~ENTRY:Android app (.apk / .xapk)…|[a-z]*|.*~ENTRY:From F-Droid|[a-z]*|.*~ENTRY:-~ENTRY:Rolling apps…|true|"
+ok "software: archive and AppImage tips: password rule, owner's words verbatim" "$SW" "ENTRY:Program from an archive.*no password if installed for current user only (~/Applications).nto install globally an administrator's password is required.*ENTRY:AppImage…|true|.*no password if installed for current user only (~/Applications).nto install globally an administrator's password is required"
+ok "software: package tip: for everyone, password" "$SW" "ENTRY:GoboLinux package[^|]*|true|[^|]*installed for everyone (/Programs):..this needs an administrator's password"
+ok "software: Rolling apps tip, owner's words verbatim" "$SW" "ENTRY:Rolling apps…|true|lane for app with ability to self update separately from system updates..n(recommended for browsers and other apps that need current security patches)~"
+ok "customization: tiles Appearance, Hotkeys, Start menu (no Trash)" "$SW" "~TILES:Customization:Appearance|Hotkeys|Start menu~"
+ok "customization: Start menu tile has the explanation as its hover text" "$SW" "~TIP:Customization:Choose which apps the start menu shows and in which category.*through system updates.~"
+ok "customization: Start menu tile opens the start menu editor directly" "$SW" "~SPAWN:gobo-menu-editor~"
+ok "customization: no Start menu page in between" "$SW" "~STARTMENU-PAGE:false|Installed apps - Settings~"
+if S 'test -f /Data/Variable/lib/waydroid/images/SHA256SUMS'; then
+   ok "software: Android installed, not running: Android entries greyed, start it first" "$SW" "ENTRY:Android app (.apk / .xapk)…|false|Start Android first[^~]*~ENTRY:From F-Droid|false|Start Android first"
+else
+   ok "software: Android not installed: Android entries greyed, install it first" "$SW" "ENTRY:Android app (.apk / .xapk)…|false|Install Android first: Settings → Software → Android~ENTRY:From F-Droid|false|Install Android first"
+fi
+ok "software: Rolling apps entry opens the Rolling apps page under Software" "$SW" "~OPEN:Rolling apps - Settings|Software  ›  Rolling apps"
+S "rm -f $D/swpage.lua"
 echo "(tester kept for the login test; remove with: vm/settings-test.sh remove)"
 echo "passed $pass, failed $fail"

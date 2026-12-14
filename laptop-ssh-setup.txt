@@ -1,0 +1,26 @@
+Let Claude connect to the laptop over SSH (for the microphone diagnostics)
+=========================================================================
+
+1. On the laptop, open a terminal as YOUR user (not root) and run these 3 commands:
+
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPdgD62G+CeE0QkLmFB1bI9m0IvbIk4nhqCUUbVU7QoZ goborefined-diagnostics' >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+
+2. Settings -> Remote access: turn it on, and make sure your user is in the
+   list of people allowed to connect. (When Remote access is on, the firewall
+   lets SSH through by itself.)
+
+3. Find the laptop's address and send it to Claude, together with your user name:
+
+whoami
+ip -4 addr show | grep inet
+
+   Use the address that starts with 192.168. or 10. (not 127.0.0.1).
+   This PC and the laptop must be on the same network.
+
+Later, to take the access away, run on the laptop:
+
+sed -i '/goborefined-diagnostics/d' ~/.ssh/authorized_keys
+
+   (You can also turn Remote access off in Settings.)

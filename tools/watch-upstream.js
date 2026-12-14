@@ -372,6 +372,40 @@ async function checkUpstreams(manifest, rules) {
         warnings.push(`SOF firmware check failed: ${e.message}`);
       }
     })(),
+
+    // 8. glibc release branch (P7)
+    (async () => {
+      const series = manifest.get('glibc')?.version || '2.38';
+      const patchDir = path.join(REPO, 'spin', 'patches');
+      let curShort = '';
+      try {
+        const match = fs.readdirSync(patchDir).find(f => f.startsWith(`glibc-${series}-branch-`) && f.endsWith('.patch'));
+        if (match) curShort = match.slice(`glibc-${series}-branch-`.length, -'.patch'.length);
+      } catch {}
+      try {
+        const out = execFileSync(
+          'git',
+          ['ls-remote', 'https://sourceware.org/git/glibc.git', `refs/heads/release/${series}/master`],
+          { encoding: 'utf8', timeout: 20000 }
+        ).trim();
+        const tipFull = out.split(/\s+/)[0] || '';
+        const tipShort = tipFull.slice(0, 8);
+        meta.glibcBranch = { series, installed: curShort || 'none', latest: tipShort || 'unknown' };
+        if (tipShort && curShort && tipShort !== curShort) {
+          yellow.push({
+            pkg: `glibc ${series} branch`,
+            installed: `${series}+${curShort}`,
+            latest: `${series}+${tipShort}`,
+            lane: 'full-release',
+            detail: `New commits on release/${series}/master (run tools/bump-glibc --apply)`,
+          });
+        } else if (tipShort) {
+          ok.push(`glibc ${series} branch (${tipShort}, up to date)`);
+        }
+      } catch (e) {
+        warnings.push(`glibc branch check failed: ${e.message}`);
+      }
+    })(),
   ];
 
   await Promise.all(jobs);

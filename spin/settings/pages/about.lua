@@ -22,7 +22,7 @@ function P.build(C)
    local mem = tonumber((C.read("/proc/meminfo") or ""):match("MemTotal:%s+(%d+)")) or 0
    local size, used, avail = C.pread("df -h /System/Data"):match("\n%S+%s+(%S+)%s+(%S+)%s+(%S+)")
    local facts = {
-      { "System", "GoboRefined " .. version .. ", based on GoboLinux 017.01" },
+      { "System", "GoboRefined " .. version .. " (independent GoboLinux desktop)" },
       { "Computer name", C.trim(C.read("/proc/sys/kernel/hostname") or "") },
       { "Kernel", C.trim(C.pread("uname -r")) },
       { "Processor", C.trim(((C.read("/proc/cpuinfo") or ""):match("model name%s*:%s*([^\n]+)")) or "?")

@@ -1,0 +1,4 @@
+{
+  "/dev/video0": {"driver": "uvcvideo", "card": "USB Camera", "caps": 69206017, "formats": ["MJPG", "YUYV"], "frame": "in use by another program (busy)"},
+  "/dev/video1": {"driver": "uvcvideo", "card": "USB Camera", "caps": 75497472, "formats": []}
+}

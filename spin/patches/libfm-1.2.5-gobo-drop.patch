@@ -1,0 +1,63 @@
+diff -ruN libfm-a/src/gtk/fm-places-model.c libfm-b/src/gtk/fm-places-model.c
+--- libfm-a/src/gtk/fm-places-model.c	2026-11-26 15:02:15.665610000 +0100
++++ libfm-b/src/gtk/fm-places-model.c	2026-11-26 15:09:17.205566800 +0100
+@@ -59,11 +59,13 @@
+     FM_PLACES_ID_NETWORK,
+     FM_PLACES_ID_USB,       /* GoboRefined: fixed "USB drives" entry (/Mount/Media) */
+     FM_PLACES_ID_USB_STICK, /* GoboRefined: one entry per mounted stick under it (may repeat) */
++    FM_PLACES_ID_GOBO_DROP, /* GoboRefined 0.11.4: fixed "Wi-Fi File Drop" launcher entry */
+     FM_PLACES_ID_OTHER
+ } FmPlacesOrder;
+ 
+ /* GoboRefined: devmon (udevil) mounts USB sticks under this folder */
+ #define GOBO_USB_DIR "/Mount/Media"
++#define GOBO_DROP_URI "gobo-drop:///"
+ 
+ struct _FmPlacesItem
+ {
+@@ -194,7 +196,8 @@
+                         /* only update the icon if the item is not a volume or mount. */
+                         /* GoboRefined: and keep the drive icons of the USB entries */
+                         if(item->type == FM_PLACES_ITEM_PATH && item->id != FM_PLACES_ID_USB
+-                           && item->id != FM_PLACES_ID_USB_STICK)
++                           && item->id != FM_PLACES_ID_USB_STICK
++                           && item->id != FM_PLACES_ID_GOBO_DROP)
+                         {
+                             icon = fm_file_info_get_icon(fi);
+                             /* replace the icon with updated data */
+@@ -1136,6 +1139,15 @@
+     /* GoboRefined: fixed "USB drives" entry, last of the places (bookmarks stay below it) */
+     create_usb_items(self, job);
+ 
++    /* GoboRefined 0.11.4: fixed "Wi-Fi File Drop" entry right below USB drives */
++    if (g_file_test("/System/Index/bin/gobo-drop", G_FILE_TEST_IS_EXECUTABLE))
++    {
++        path = fm_path_new_for_uri(GOBO_DROP_URI);
++        new_path_item(model, &it, path, FM_PLACES_ID_GOBO_DROP,
++                      _("Wi-Fi File Drop"), "network-wireless", NULL);
++        fm_path_unref(path);
++    }
++
+     /* volumes */
+     self->vol_mon = g_volume_monitor_get();
+     if(self->vol_mon)
+diff -ruN libfm-a/src/gtk/fm-places-view.c libfm-b/src/gtk/fm-places-view.c
+--- libfm-a/src/gtk/fm-places-view.c	2016-12-02 23:01:54.000000000 +0100
++++ libfm-b/src/gtk/fm-places-view.c	2026-11-26 15:09:17.205566800 +0100
+@@ -603,6 +603,16 @@
+ 
+         if(path)
+         {
++            /* GoboRefined 0.11.4: clicking "Wi-Fi File Drop" launches gobo-drop instead of chdir */
++            char* uri = fm_path_to_uri(path);
++            if(uri && g_str_has_prefix(uri, "gobo-drop://"))
++            {
++                g_free(uri);
++                fm_path_unref(path);
++                g_spawn_command_line_async("gobo-drop", NULL);
++                return;
++            }
++            g_free(uri);
+             g_signal_emit(view, signals[CHDIR], 0, button, path);
+             fm_path_unref(path);
+         }

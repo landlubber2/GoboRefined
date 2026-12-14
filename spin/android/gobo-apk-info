@@ -1,0 +1,155 @@
+#!/System/Index/bin/python3 -I
+# gobo-apk-info (GoboRefined 0.13.2): what an Android app file is, with Python's standard library only (no aapt on
+# GoboLinux). Runs as the user (Settings, and gobo-android reads the user's files through it with runuser) or as
+# root on root's own copies. Prints key=value lines; any problem: one line on stderr and exit 1.
+#   info FILE.apk              package=<name>  version_code=<n>   (from the APK's binary AndroidManifest.xml)
+#   xapk-list FILE.xapk        package=<name> (manifest.json), then one line per part:
+#                              apk <member> <size>     an APK inside (the base and split APKs)
+#                              obb <member> <size>     an expansion file (Android/obb/<package>/<name>.obb)
+#   xapk-cat FILE.xapk MEMBER  that member's bytes to stdout (only a member xapk-list named)
+#   obb-check PACKAGE NAME     exit 0 when NAME is an expansion file name of PACKAGE: main.<version>.<package>.obb
+#                              or patch.<version>.<package>.obb
+import json, re, shutil, struct, sys, zipfile
+
+PKG = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}(\.[A-Za-z0-9_]{1,100}){1,20}")
+MAX_MANIFEST = 4 << 20
+
+
+def fail(msg):
+    print("gobo-apk-info: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def obb_ok(pkg, name):
+    m = re.fullmatch(r"(main|patch)\.([0-9]{1,10})\.(.+)\.obb", name)
+    return bool(m) and m.group(3) == pkg
+
+
+# ---- Android's binary XML (only what the <manifest> element needs) ----
+def axml_manifest(data):
+    """-> (package, versionCode) of the first element (<manifest>)"""
+    def u16(o): return struct.unpack_from("<H", data, o)[0]
+    def u32(o): return struct.unpack_from("<I", data, o)[0]
+    if len(data) < 8 or u16(0) != 0x0003:
+        fail("not an Android binary manifest")
+    strings, pos = [], u16(2)
+    while pos + 8 <= len(data):
+        ctype, hsize, csize = u16(pos), u16(pos + 2), u32(pos + 4)
+        if csize < 8 or pos + csize > len(data):
+            fail("damaged manifest")
+        if ctype == 0x0001:   # string pool
+            count, flags, sstart = u32(pos + 8), u32(pos + 16), u32(pos + 20)
+            utf8 = bool(flags & 0x100)
+            for k in range(min(count, 100000)):
+                o = pos + sstart + u32(pos + hsize + 4 * k)
+                if utf8:
+                    n = data[o]; o += 2 if n & 0x80 else 1           # length in UTF-16 units (skipped)
+                    n = data[o]
+                    if n & 0x80:
+                        n = ((n & 0x7f) << 8) | data[o + 1]; o += 2
+                    else:
+                        o += 1
+                    strings.append(data[o:o + n].decode("utf-8", "replace"))
+                else:
+                    n = u16(o); o += 2
+                    if n & 0x8000:
+                        n = ((n & 0x7fff) << 16) | u16(o); o += 2
+                    strings.append(data[o:o + 2 * n].decode("utf-16-le", "replace"))
+        elif ctype == 0x0102:   # start element
+            ext = pos + hsize
+            name = u32(ext + 4)
+            if name >= len(strings) or strings[name] != "manifest":
+                fail("the first element is not <manifest>")
+            astart, asize, acount = u16(ext + 8), u16(ext + 10), u16(ext + 12)
+            pkg = vcode = None
+            for k in range(acount):
+                a = ext + astart + k * asize
+                an, raw, dtype, val = u32(a + 4), u32(a + 8), data[a + 15], u32(a + 16)
+                aname = strings[an] if an < len(strings) else ""
+                if aname == "package" and raw < len(strings):
+                    pkg = strings[raw]
+                elif aname == "versionCode":
+                    vcode = val if dtype in (0x10, 0x11) else (int(strings[raw]) if raw < len(strings) and strings[raw].isdigit() else None)
+            return pkg, vcode
+        pos += csize
+    fail("no <manifest> element")
+
+
+def apk_info(zf):
+    try:
+        info = zf.getinfo("AndroidManifest.xml")
+    except KeyError:
+        fail("no AndroidManifest.xml (not an APK)")
+    if info.file_size > MAX_MANIFEST:
+        fail("manifest too large")
+    pkg, vcode = axml_manifest(zf.read(info))
+    if not pkg or not PKG.fullmatch(pkg):
+        fail("no valid package name in the manifest")
+    return pkg, vcode
+
+
+def open_zip(path):
+    try:
+        return zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile) as e:
+        fail(f"cannot read {path}: {e}")
+
+
+MEMBER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,200}\.apk|Android/obb/[A-Za-z0-9_.]{1,200}/[A-Za-z0-9_.]{1,250}\.obb")
+
+
+def xapk_parts(zf):
+    """-> package, [(kind, member, size)]: the APKs at the top level and the expansion files of that package"""
+    try:
+        man = json.loads(zf.read("manifest.json").decode("utf-8"))
+        pkg = man.get("package_name", "")
+    except (KeyError, ValueError, AttributeError):
+        fail("no readable manifest.json (not an .xapk)")
+    if not isinstance(pkg, str) or not PKG.fullmatch(pkg):
+        fail("no valid package name in manifest.json")
+    parts = []
+    for i in zf.infolist():
+        n = i.filename
+        if i.is_dir() or not MEMBER.fullmatch(n) or ".." in n:
+            continue
+        if n.endswith(".apk") and "/" not in n:
+            parts.append(("apk", n, i.file_size))
+        elif n.startswith("Android/obb/"):
+            parts.append(("obb", n, i.file_size))
+    if not any(k == "apk" for k, _, _ in parts):
+        fail("no APK inside")
+    return pkg, parts
+
+
+def main(a):
+    if len(a) == 2 and a[0] == "info":
+        with open_zip(a[1]) as zf:
+            pkg, vcode = apk_info(zf)
+        print(f"package={pkg}")
+        print(f"version_code={vcode if vcode is not None else ''}")
+    elif len(a) == 2 and a[0] == "xapk-list":
+        with open_zip(a[1]) as zf:
+            pkg, parts = xapk_parts(zf)
+        print(f"package={pkg}")
+        for k, n, s in parts:
+            print(f"{k} {n} {s}")
+    elif len(a) == 3 and a[0] == "xapk-cat":
+        with open_zip(a[1]) as zf:
+            _, parts = xapk_parts(zf)
+            if a[2] not in [n for _, n, _ in parts]:
+                fail(f"{a[2]} is not a part of this .xapk")
+            with zf.open(a[2]) as src:
+                shutil.copyfileobj(src, sys.stdout.buffer, 1 << 20)
+    elif len(a) == 3 and a[0] == "obb-check":
+        sys.exit(0 if PKG.fullmatch(a[1]) and obb_ok(a[1], a[2]) else 1)
+    else:
+        print("usage: gobo-apk-info info FILE.apk | xapk-list FILE.xapk | xapk-cat FILE.xapk MEMBER | obb-check PACKAGE NAME", file=sys.stderr)
+        sys.exit(2)
+
+
+try:
+    main(sys.argv[1:])
+except (struct.error, IndexError) as e:
+    fail(f"damaged file ({e})")
+except BrokenPipeError:
+    sys.exit(1)

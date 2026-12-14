@@ -35,6 +35,17 @@ now=$(date +%s)
 echo "$now" > "$stamp"
 
 fg=$(fgconsole 2>/dev/null)
+# 0.13.1 stage 4c: Android's screen 8 in front (its Cage; no desktop there): back to the desktop's screen of the
+# user who runs Android first, then the power menu as on the desktop
+if [ "$fg" = 8 ]; then
+   T=$(readlink -f /Programs/GoboSpin/Current/share/gobo-android)
+   cpid=$(head -c 16 /run/gobo-cage-test/user/cage.pid 2>/dev/null | tr -cd 0-9)
+   if [ -n "$T" ] && [ -n "$cpid" ] && [ "$(readlink /proc/$cpid/exe 2>/dev/null)" = "$T/cage/bin/cage" ]; then
+      log "power button: Android's screen 8 in front: back to the desktop first"
+      "$T/bin/gobo-cage-helper" to-desktop > /dev/null 2>&1
+      fg=$(fgconsole 2>/dev/null)
+   fi
+fi
 for pid in $(pgrep -x awesome); do
    disp=$(envof "$pid" DISPLAY)
    [ -n "$disp" ] || continue

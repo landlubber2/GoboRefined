@@ -10,6 +10,33 @@
 #   gobo-firewall start|stop now only
 #   gobo-firewall refresh    open/close what Remote access (SSH) and the Wi-Fi hotspot need
 #   gobo-firewall status     "on active", "on inactive", "off inactive" or "off active"
+#   gobo-firewall open tcp|udp|both PORT    keep PORT open (now and at every start)
+#   gobo-firewall close tcp|udp|both PORT   close it again
+#   gobo-firewall ports      the ports opened that way, one "tcp 12345" / "udp 12345" per line
+#   gobo-firewall networks   (0.12.0) "mode public|trusted", "current ID" and "trusted ID" lines
+#                            (ID: wifi:<ESSID in hex> or wired:<router's MAC address>)
+#   gobo-firewall trust|untrust ID   mark a network as Home/Trusted, or Public again
+#   gobo-firewall android on|off     (0.13.1) the rules Android (Waydroid) needs while it runs: see below
+#
+# 0.13.1 (Android, docs/android-plan.md): "android on" adds the chain GOBO_ANDROID, only while Android
+# runs (the Android helper calls it before the container starts, "android off" after it stopped; the
+# kernel forgets it at any reboot). Android's own network is the bridge waydroid0 (192.168.240.0/24):
+#   - filter GOBO_ANDROID (from INPUT, only for packets coming in on waydroid0): DHCP and DNS to this
+#     computer (Waydroid's dnsmasq); anything else from Android to this computer goes on to GOBO_IN
+#   - filter GOBO_ANDROID_FWD (from FORWARD): Android -> outside, and only the answers back in; nothing
+#     from outside is forwarded to Android; while IP forwarding was off before, nothing else is
+#     forwarded either (the computer does not become a router)
+#   - nat GOBO_ANDROID: masquerade Android's net going out; mangle GOBO_ANDROID: DHCP answer checksums
+# Nothing becomes reachable from outside. "off" removes all of it and puts IP forwarding back as it was
+# (unless the Wi-Fi hotspot runs, which needs it). Nothing else in this file uses these chains.
+# 0.12.0 (trusted networks, docs/network-plan.md): every network is Public until the administrator
+# marks it as trusted (owner's decision, also for networks known before the update). The ports the
+# administrator opened and Remote access (port 22) are only open while this computer is on a
+# trusted network. The hotspot and Wi-Fi File Drop are not affected (they are switched on for the
+# moment).
+#
+# 0.11.7: ports the administrator opened (Settings > Network > Firewall, or the commands above)
+# are kept in /Data/Variable/lib/gobo-settings/open-ports and go into GOBO_OPEN with the rest.
 #
 # Only its own chains are touched (GOBO_IN, GOBO_OPEN and one jump from INPUT); the hotspot's
 # chains (GOBO_HOTSPOT*, gobo-settings-helper) are separate. IPv6 the same with ip6tables.
@@ -27,9 +54,16 @@ RULES=/Programs/GoboSpin/Current/share/gobo-firewall/firewall.rules
 STATE=/Data/Variable/lib/gobo-settings
 OFF_FLAG=$STATE/firewall-off
 SSH_FLAG=$STATE/ssh-enabled
+PORTS_FILE=$STATE/open-ports   # 0.11.7: "tcp 12345" / "udp 12345", one per line
 HS_STATE=/Data/Variable/run/gobo-hotspot/state
+DROP_STATE=/Data/Variable/run/gobo-drop/state
 LOG=/Data/Variable/log/gobo-firewall.log
+TRUST_FILE=$STATE/trusted-networks   # 0.12.0: one network ID per line
+NET_STATE=/Data/Variable/run/gobo-firewall.network   # 0.12.0: "mode public|trusted" + "current ID" lines (Settings reads it)
 RUN_STATE=/Data/Variable/run/gobo-firewall.active   # exists while the rules are loaded (Settings reads it)
+ANDROID_STATE=/Data/Variable/run/gobo-firewall.android   # 0.13.1: "forward_before=0|1" while GOBO_ANDROID is loaded
+ANDROID_IF=waydroid0
+ANDROID_NET=192.168.240.0/24
 
 die() { echo "gobo-firewall: $*" >&2; log "error: $*"; exit 1; }
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null; }
@@ -59,20 +93,119 @@ stop_fw() {
    true
 }
 
-# refresh_open: GOBO_OPEN from the state of Remote access and the hotspot
+# list_ports: the valid lines of PORTS_FILE (anything else in it is ignored)
+list_ports() {
+   [ -f "$PORTS_FILE" ] || return 0
+   local proto port
+   while read -r proto port
+   do
+      [[ "$proto" =~ ^(tcp|udp)$ ]] && [[ "$port" =~ ^[0-9]{1,5}$ ]] &&
+         [ "$port" -ge 1 ] && [ "$port" -le 65535 ] && echo "$proto $((10#$port))"
+   done < "$PORTS_FILE" | sort -u -k1,1 -k2,2n
+}
+
+# change_ports open|close tcp|udp|both PORT
+change_ports() {
+   local what=$1 protos=$2 port=$3 p tmp
+   case "$protos" in tcp|udp) ;; both) protos="tcp udp" ;; *) die "say tcp, udp or both" ;; esac
+   [[ "$port" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] ||
+      die "a port is a number from 1 to 65535"
+   port=$((10#$port))
+   mkdir -p "$STATE"; chmod 755 "$STATE"
+   tmp=$(mktemp "$STATE/.open-ports.XXXXXX") || die "cannot write $STATE"
+   {
+      list_ports | while read -r p q
+         do case " $protos " in *" $p "*) [ "$q" = "$port" ] && continue ;; esac; echo "$p $q"
+         done
+      if [ "$what" = open ]; then for p in $protos; do echo "$p $port"; done; fi
+   } | sort -u -k1,1 -k2,2n > "$tmp"
+   chmod 644 "$tmp"; mv -f "$tmp" "$PORTS_FILE" || die "cannot write $PORTS_FILE"
+   log "$what $protos $port"
+   if active; then refresh_open || die "could not refresh GOBO_OPEN"; fi
+}
+
+# 0.12.0: the networks this computer is on now, one ID per line
+valid_id() { [[ "$1" =~ ^(wifi:[0-9a-f]{2,64}|wired:[0-9a-f]{2}(:[0-9a-f]{2}){5})$ ]]; }
+current_networks() {
+   local d ifc essid gw mac hs=""
+   [ -f "$HS_STATE" ] && hs=$(sed -n 's/^iface=//p' "$HS_STATE" | head -n 1)
+   for d in /sys/class/net/*
+   do
+      ifc=${d##*/}
+      [ "$ifc" != lo ] && [ "$ifc" != "$hs" ] && [[ "$ifc" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || continue
+      ip -4 -o addr show dev "$ifc" 2>/dev/null | grep -q ' inet ' || continue
+      if [ -e "$d/wireless" ] || [ -e "$d/phy80211" ]
+      then
+         essid=$(iwgetid -r "$ifc" 2>/dev/null)
+         [ -n "$essid" ] && printf 'wifi:%s\n' "$(printf '%s' "$essid" | od -An -v -tx1 | tr -d ' \n')"
+      else
+         gw=$(ip -4 route show default dev "$ifc" 2>/dev/null | awk '$1 == "default" { print $3; exit }')
+         [[ "$gw" =~ ^[0-9.]{7,15}$ ]] || continue
+         mac=$(ip neigh show "$gw" dev "$ifc" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "lladdr") { print tolower($(i + 1)); exit } }')
+         if [ -z "$mac" ]
+         then
+            ping -c 1 -W 1 "$gw" > /dev/null 2>&1
+            mac=$(ip neigh show "$gw" dev "$ifc" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "lladdr") { print tolower($(i + 1)); exit } }')
+         fi
+         valid_id "wired:$mac" && echo "wired:$mac"
+      fi
+   done | sort -u
+}
+trusted_ids() { [ -f "$TRUST_FILE" ] || return 0; while read -r id _; do valid_id "$id" && echo "$id"; done < "$TRUST_FILE" | sort -u; }
+on_trusted() {
+   local id
+   for id in $(current_networks)
+   do trusted_ids | grep -qxF "$id" && return 0
+   done
+   return 1
+}
+# public_mode: no network this computer is on now is trusted
+public_mode() { ! on_trusted; }
+
+# change_trust trust|untrust ID
+change_trust() {
+   local what=$1 id=$2 tmp
+   valid_id "$id" || die "not a network ID: $id"
+   mkdir -p "$STATE"; chmod 755 "$STATE"
+   tmp=$(mktemp "$STATE/.trusted-networks.XXXXXX") || die "cannot write $STATE"
+   { trusted_ids | grep -vxF "$id"; [ "$what" = trust ] && echo "$id"; } | sort -u > "$tmp"
+   chmod 644 "$tmp"; mv -f "$tmp" "$TRUST_FILE" || die "cannot write $TRUST_FILE"
+   log "$what $id"
+   if active; then refresh_open || die "could not refresh GOBO_OPEN"; fi
+}
+
+# refresh_open: GOBO_OPEN from the state of Remote access, Hotspot, Wi-Fi File Drop and the
+# ports the administrator opened
 refresh_open() {
-   local t ifc=""
+   local t ifc="" dport="" pub=0
+   # 0.12.0: on a Public network, opened ports and Remote access stay closed
+   if public_mode; then pub=1; fi
+   mkdir -p "${NET_STATE%/*}"
+   { if [ $pub = 1 ]; then echo "mode public"; else echo "mode trusted"; fi
+     current_networks | sed 's/^/current /'; } > "$NET_STATE.tmp" && chmod 644 "$NET_STATE.tmp" && mv -f "$NET_STATE.tmp" "$NET_STATE"
    if [ -f "$HS_STATE" ]
    then
       ifc=$(sed -n 's/^iface=//p' "$HS_STATE" | head -n 1)
       [[ "$ifc" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || ifc=""
    fi
+   if [ -f "$DROP_STATE" ]
+   then
+      dport=$(sed -n 's/^port=//p' "$DROP_STATE" | head -n 1)
+      [[ "$dport" =~ ^809[0-9]$ ]] || dport=""
+   fi
    for t in $(tables)
    do
       $t -N GOBO_OPEN 2>/dev/null; $t -F GOBO_OPEN || return 1
-      if [ -e "$SSH_FLAG" ]
+      if [ -e "$SSH_FLAG" ] && [ $pub = 0 ]
       then $t -A GOBO_OPEN -p tcp --dport 22 -j ACCEPT || return 1
       fi
+      if [ -n "$dport" ]
+      then $t -A GOBO_OPEN -p tcp --dport "$dport" -j ACCEPT || return 1
+      fi
+      local proto port
+      while read -r proto port
+      do $t -A GOBO_OPEN -p "$proto" --dport "$port" -j ACCEPT || return 1
+      done < <([ $pub = 0 ] && list_ports)
       if [ -n "$ifc" ] && [ "$t" = iptables ]
       then
          $t -A GOBO_OPEN -i "$ifc" -p udp --dport 67 -j ACCEPT &&
@@ -119,6 +252,62 @@ start_fw() {
    log "started ($RULES)"
 }
 
+# 0.13.1: Android's chains (see the top of this file); iptables (IPv4) only: Waydroid's net has no IPv6
+android_loaded() { iptables -L GOBO_ANDROID_FWD -n > /dev/null 2>&1; }
+android_off() {
+   local before=""
+   while iptables -D INPUT -i "$ANDROID_IF" -j GOBO_ANDROID 2>/dev/null; do :; done
+   iptables -F GOBO_ANDROID 2>/dev/null; iptables -X GOBO_ANDROID 2>/dev/null
+   while iptables -D FORWARD -j GOBO_ANDROID_FWD 2>/dev/null; do :; done
+   iptables -F GOBO_ANDROID_FWD 2>/dev/null; iptables -X GOBO_ANDROID_FWD 2>/dev/null
+   while iptables -t nat -D POSTROUTING -j GOBO_ANDROID 2>/dev/null; do :; done
+   iptables -t nat -F GOBO_ANDROID 2>/dev/null; iptables -t nat -X GOBO_ANDROID 2>/dev/null
+   while iptables -t mangle -D POSTROUTING -j GOBO_ANDROID 2>/dev/null; do :; done
+   iptables -t mangle -F GOBO_ANDROID 2>/dev/null; iptables -t mangle -X GOBO_ANDROID 2>/dev/null
+   [ -f "$ANDROID_STATE" ] && before=$(sed -n 's/^forward_before=//p' "$ANDROID_STATE" | grep -x '[01]' | head -n 1)
+   # IP forwarding back as it was, unless the hotspot (which needs it) runs now
+   if [ "$before" = 0 ] && [ ! -f "$HS_STATE" ]; then echo 0 > /proc/sys/net/ipv4/ip_forward; fi
+   rm -f "$ANDROID_STATE"
+   true
+}
+android_on() {
+   local before
+   # forwarding as it was before Android (kept from the first "on" while the chains are loaded)
+   before=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)
+   if android_loaded && [ -f "$ANDROID_STATE" ]
+   then before=$(sed -n 's/^forward_before=//p' "$ANDROID_STATE" | grep -x '[01]' | head -n 1)
+   fi
+   [[ "$before" =~ ^[01]$ ]] || before=0
+   rm -f "$ANDROID_STATE"; android_off
+   local m
+   for m in ip_tables iptable_filter iptable_nat iptable_mangle nf_conntrack xt_conntrack ipt_MASQUERADE xt_CHECKSUM
+   do modprobe -q "$m" 2>/dev/null
+   done
+   mkdir -p "${ANDROID_STATE%/*}"
+   echo "forward_before=$before" > "$ANDROID_STATE" && chmod 644 "$ANDROID_STATE"
+   { iptables -N GOBO_ANDROID &&
+     iptables -A GOBO_ANDROID -p udp --dport 67 -j ACCEPT &&
+     iptables -A GOBO_ANDROID -p udp --dport 53 -j ACCEPT &&
+     iptables -A GOBO_ANDROID -p tcp --dport 53 -j ACCEPT &&
+     iptables -I INPUT 1 -i "$ANDROID_IF" -j GOBO_ANDROID &&
+     iptables -N GOBO_ANDROID_FWD &&
+     iptables -A GOBO_ANDROID_FWD -i "$ANDROID_IF" -s "$ANDROID_NET" ! -o "$ANDROID_IF" -j ACCEPT &&
+     iptables -A GOBO_ANDROID_FWD -o "$ANDROID_IF" -d "$ANDROID_NET" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+     iptables -A GOBO_ANDROID_FWD -o "$ANDROID_IF" -j DROP &&
+     iptables -A GOBO_ANDROID_FWD -i "$ANDROID_IF" -j DROP &&
+     { [ "$before" = 1 ] || iptables -A GOBO_ANDROID_FWD -j DROP; } &&
+     iptables -I FORWARD 1 -j GOBO_ANDROID_FWD &&
+     iptables -t nat -N GOBO_ANDROID &&
+     iptables -t nat -A GOBO_ANDROID -s "$ANDROID_NET" ! -d "$ANDROID_NET" -j MASQUERADE &&
+     iptables -t nat -A POSTROUTING -j GOBO_ANDROID &&
+     iptables -t mangle -N GOBO_ANDROID &&
+     iptables -t mangle -A GOBO_ANDROID -o "$ANDROID_IF" -p udp --dport 68 -j CHECKSUM --checksum-fill &&
+     iptables -t mangle -A POSTROUTING -j GOBO_ANDROID &&
+     echo 1 > /proc/sys/net/ipv4/ip_forward
+   } || { android_off; die "android: could not load the GOBO_ANDROID rules"; }
+   log "android on (forwarding before: $before)"
+}
+
 case "${1:-}" in
    boot)    if [ -e "$OFF_FLAG" ]; then log "switched off: not started"; else start_fw; fi ;;
    start)   start_fw ;;
@@ -126,8 +315,23 @@ case "${1:-}" in
    enable)  mkdir -p "$STATE"; rm -f "$OFF_FLAG"; start_fw ;;
    disable) mkdir -p "$STATE"; chmod 755 "$STATE"; : > "$OFF_FLAG"; stop_fw; log "switched off" ;;
    refresh) if active; then refresh_open || die "could not refresh GOBO_OPEN"; fi ;;
+   open|close) [ $# -eq 3 ] || die "usage: gobo-firewall $1 tcp|udp|both PORT"
+            change_ports "$1" "$2" "$3" ;;
+   ports)   list_ports ;;
+   networks) [ $# -eq 1 ] || die "usage: gobo-firewall networks"
+            if public_mode; then echo "mode public"; else echo "mode trusted"; fi
+            current_networks | sed 's/^/current /'
+            trusted_ids | sed 's/^/trusted /' ;;
+   trust|untrust) [ $# -eq 2 ] || die "usage: gobo-firewall $1 ID"
+            change_trust "$1" "$2" ;;
+   android) [ $# -eq 2 ] || die "usage: gobo-firewall android on|off"
+            case "$2" in
+               on)  android_on ;;
+               off) android_off; log "android off" ;;
+               *)   die "usage: gobo-firewall android on|off" ;;
+            esac ;;
    status)  s=on; [ -e "$OFF_FLAG" ] && s=off
             a=inactive; active && a=active
             echo "$s $a" ;;
-   *) echo "usage: gobo-firewall boot|enable|disable|start|stop|refresh|status" >&2; exit 1 ;;
+   *) echo "usage: gobo-firewall boot|enable|disable|start|stop|refresh|status|open|close|ports|networks|trust|untrust|android" >&2; exit 1 ;;
 esac

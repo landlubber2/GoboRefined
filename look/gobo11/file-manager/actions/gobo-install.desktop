@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Action
 Name=Install
-Tooltip=Install this program (AppImage, GoboLinux package or program archive): start menu, taskbar, removable in Settings > Software
+Tooltip=Install this program (AppImage, GoboLinux package or program archive): start menu, taskbar, removable in Settings > Software > Installed apps
 Icon=system-software-install
 TryExec=gobo-install-app
 Profiles=install;

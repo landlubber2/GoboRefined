@@ -121,6 +121,41 @@ then
          esac
       done
    fi
+   # 0.11.4: SymlinkProgram in upper can turn a former slot symlink (e.g. share/dbus-1/services)
+   # into a real directory, which overlayfs marks trusted.overlay.opaque="y". That opaque xattr
+   # hides every new file a later system version adds in that folder (such as GVfs and XDG portal
+   # D-Bus services). Recreating any upper/System/Index directory that is also a real directory in
+   # the new slot drops the opaque xattr while keeping every user-added symlink inside it.
+   if [ -d "$O/upper/System/Index" ]
+   then
+      find "$O/upper/System/Index" -depth -type d 2>/dev/null | while IFS= read -r ud
+      do
+         rel=${ud#$O/upper}
+         [ -n "$rel" ] && [ "$rel" != "/System/Index" ] || continue
+         [ -d "$G/slot$rel" ] && [ ! -L "$G/slot$rel" ] || continue
+         tmp="${ud}.gobo-unopaque.$$"
+         if mkdir "$tmp" 2>/dev/null
+         then
+            for item in "$ud"/* "$ud"/.[!.]* "$ud"/..?*
+            do
+               if [ -e "$item" ] || [ -L "$item" ]
+               then mv "$item" "$tmp/" 2>/dev/null || true
+               fi
+            done
+            if rmdir "$ud" 2>/dev/null
+            then mv "$tmp" "$ud"
+            else
+               for item in "$tmp"/* "$tmp"/.[!.]* "$tmp"/..?*
+               do
+                  if [ -e "$item" ] || [ -L "$item" ]
+                  then mv "$item" "$ud/" 2>/dev/null || true
+                  fi
+               done
+               rmdir "$tmp" 2>/dev/null || true
+            fi
+         fi
+      done
+   fi
    echo "$version" > $O/booted-version
    echo "$version" > $O/first-boot-pending
    sync

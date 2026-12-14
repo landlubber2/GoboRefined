@@ -197,7 +197,12 @@ function C.confirm(text, ok_label, extra_check)   -- returns true / false (and t
    d:set_default_response(Gtk.ResponseType.CANCEL)
    local check
    if extra_check then
-      check = Gtk.CheckButton { label = extra_check }
+      -- 0.13.2: { label = ..., active = true } for a check that starts ticked (a plain string: unticked, as before)
+      if type(extra_check) == "table" then
+         check = Gtk.CheckButton { label = extra_check.label, active = extra_check.active and true or false }
+      else
+         check = Gtk.CheckButton { label = extra_check }
+      end
       d:get_message_area():pack_start(check, false, false, 0)
       check:show()
    end
@@ -283,6 +288,23 @@ function C.choose_file(title, filter_name, patterns, folder)
    end
    d:add_filter(filter)
    if folder and C.exists(folder) then d:set_current_folder(folder) end
+   -- 0.13.3: GTK's file chooser came out taller than a 1280x800 screen (Open/Cancel below the edge): size it to fit
+   -- the work area of the monitor the Settings window is on
+   do
+      local w, h = 900, 600
+      local ok, area = pcall(function()
+         local disp = (C.window and C.window:get_display()) or lgi.require("Gdk", "3.0").Display.get_default()
+         local mon = (C.window and C.window:get_window()) and disp:get_monitor_at_window(C.window:get_window()) or disp:get_primary_monitor() or disp:get_monitor(0)
+         return mon:get_workarea()
+      end)
+      if ok and area then
+         w = math.min(w, area.width - 40)
+         h = math.min(h, area.height - 60)
+      end
+      d:set_default_size(w, h)
+      d:show()
+      d:resize(w, h)
+   end
    local file
    if d:run() == Gtk.ResponseType.ACCEPT then file = d:get_filename() end
    d:destroy()

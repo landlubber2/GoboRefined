@@ -1,0 +1,10 @@
+  <screenshots>
+    <screenshot type="default">
+      <caption>Layers, brush and text on GoboRefined (dark theme, Polish)</caption>
+      <image>https://files.goborefined.org/apps/screenshots/pinta-2.1.2-goborefined.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The same AppImage on Ubuntu 22.04</caption>
+      <image>https://files.goborefined.org/apps/screenshots/pinta-2.1.2-ubuntu-22.04.png</image>
+    </screenshot>
+  </screenshots>

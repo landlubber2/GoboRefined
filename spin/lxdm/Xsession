@@ -9,6 +9,10 @@
 # stock script sourced /etc/xprofile with bash instead (zsh syntax here, it fails)
 # and awesome then died at once with "module 'lgi' not found". Load it here.
 [ -f /System/Environment/Cache ] && . /System/Environment/Cache > /dev/null 2>&1
+# 0.13.3: pam_elogind (session tracking for Polkit) sets XDG_RUNTIME_DIR=/run/user/<uid>. Before elogind the
+# session had none, and helpers started from outside it (gobo-sleep's audio check, the lab tests) still find
+# PulseAudio where it always was; with it set, the session started a second PulseAudio. Keep the old places.
+unset XDG_RUNTIME_DIR
 if [ -f "$HOME/.xinitrc" ]
 then session='exec dbus-launch --exit-with-session sh "$HOME/.xinitrc"'
 else session="exec dbus-launch --exit-with-session ${1:-awesome}"

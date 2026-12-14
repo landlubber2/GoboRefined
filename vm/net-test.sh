@@ -115,4 +115,10 @@ L 'local c = T.find("nettestwin") if c then c:kill() end return 1' > /dev/null
 
 L 'M.sysnet = "/sys/class/net" M.backend = "gobonet_backend" W = nil return 1' > /dev/null
 S "rm -rf $D /tmp/nettest.dir"
+# 0.13.2: Settings > Network's new layout (trust next to each network, Advanced: with one expander
+# per section); the taskbar's notes point there, not to the old "Network > Advanced"
+NETLUA=/Programs/GoboSpin/Current/share/gobo11/awesome/spin/network.lua
+ok "Public-network note: mark as trusted next to its name" "$(S "grep -c 'Settings > Network (next to its name)' $NETLUA")" "^1$"
+ok "Private DNS note: Settings > Network > Private DNS" "$(S "grep -c 'Settings > Network > Private DNS' $NETLUA")" "^1$"
+ok "no note names the old Network > Advanced" "$(S "grep -c 'Network > Advanced' $NETLUA")" "^0$"
 echo "passed $pass, failed $fail"

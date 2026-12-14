@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi File Drop
+GenericName=Send and receive files over Wi-Fi
+Comment=Share a folder over your local Wi-Fi or hotspot with a scannable QR code (no internet needed)
+Icon=network-wireless
+Exec=gobo-drop
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=share;drop;qr;phone;wifi;transfer;upload;download;lan;

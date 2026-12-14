@@ -1,0 +1,11 @@
+/* GoboRefined 0.11.6: picom draws window shadows and Awesome clips rounded corners,
+ * so GTK 3 CSD windows must not reserve invisible _GTK_FRAME_EXTENTS shadow margins. */
+decoration {
+   box-shadow: none;
+   margin: 0;
+}
+
+window.csd,
+window.csd headerbar {
+   border-radius: 0;
+}

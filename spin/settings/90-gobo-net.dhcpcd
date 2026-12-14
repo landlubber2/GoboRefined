@@ -1,0 +1,7 @@
+# 90-gobo-net — GoboRefined 0.12.0 (docs/network-plan.md): dhcpcd runs this after its own hooks
+# (20-resolv.conf has written resolv.conf by now). gobo-net keeps Private DNS in resolv.conf and starts
+# the sign-in check and the firewall's trusted-network refresh in the background; it returns at once.
+if [ -x /System/Index/bin/gobo-net ]
+then
+   /System/Index/bin/gobo-net event "$reason" "$interface" > /dev/null 2>&1
+fi

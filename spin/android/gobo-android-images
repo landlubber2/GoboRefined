@@ -1,0 +1,183 @@
+#!/bin/bash
+# gobo-android-images: the Android image of the stage-2 kit (root; the kit runs it through sudo).
+#   check          are <kit>/images/system.img and vendor.img there and unchanged (SHA256SUMS)?
+#   sizes          (0.13.2) the sizes of the newest download (system=, vendor=, download= bytes)
+#   download       get the newest LineageOS "VANILLA" system and "MAINLINE" vendor image (x86_64) from
+#                  Waydroid's OTA list (ota.waydro.id), with progress, check each zip's sha256 against the
+#                  list, unpack them into <kit>/images (about 1 GB to download, 2.4 GB unpacked)
+#   import <dir>   take them from a folder the owner copied instead: either a kit's images folder
+#                  (system.img, vendor.img, SHA256SUMS, SOURCE) or the two zips as downloaded (each checked
+#                  against a <zip>.sha256 next to it, else against Waydroid's OTA list)
+# Nothing outside <kit>/images is written. The images are never shipped with the kit.
+set -u
+PATH=/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin
+export PATH LC_ALL=C
+umask 022
+die() { echo "gobo-android-images: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "must run as root"
+KIT=$(dirname "$(dirname "$(readlink -f "$0")")")
+VAR=$KIT/var IMAGES=$KIT/images
+# 0.13.1 stage 4b: the system copy (/Programs/GoboSpin/.../share/gobo-android) keeps Android's data and
+# images on the data partition (etc/layout: /Data/Variable/lib/waydroid), so they survive A/B updates
+[ -f "$KIT/etc/layout" ] && [ ! -L "$KIT/etc/layout" ] && . "$KIT/etc/layout"
+IMG=$IMAGES
+SYSTEM_OTA=https://ota.waydro.id/system/lineage/waydroid_x86_64/VANILLA.json
+VENDOR_OTA=https://ota.waydro.id/vendor/waydroid_x86_64/MAINLINE.json
+PY=/System/Index/bin/python3
+
+check() {
+   [ -f "$IMG/system.img" ] && [ -f "$IMG/vendor.img" ] && [ -f "$IMG/SHA256SUMS" ] || return 1
+   (cd "$IMG" && sha256sum -c --quiet SHA256SUMS) > /dev/null 2>&1
+}
+
+# newest <ota json url>: prints "filename sha256 size datetime url" of the newest entry
+newest() {
+   local j
+   j=$(curl -fsSL --max-time 60 "$1") || die "cannot read $1 (offline?)"
+   printf '%s' "$j" | "$PY" -c 'import json, re, sys
+r = max(json.load(sys.stdin)["response"], key=lambda e: int(e["datetime"]))
+f, i, u = r["filename"], r["id"].lower(), r["url"]
+assert re.fullmatch(r"[A-Za-z0-9._-]+\.zip", f) and re.fullmatch(r"[0-9a-f]{64}", i) and re.fullmatch(r"https://[A-Za-z0-9./_?=&%+-]+", u), "unexpected OTA entry"
+print(f, i, int(r["size"]), int(r["datetime"]), u)' || die "unexpected answer from $1"
+}
+
+# unpack <zip> <member> <tmp folder>: only that member, never paths from the zip
+unpack() {
+   "$PY" - "$1" "$2" "$3" << 'PYUNZIP' || die "cannot unpack $2 from $1"
+import shutil, sys, zipfile
+z, member, out = sys.argv[1:4]
+with zipfile.ZipFile(z) as zf, zf.open(member) as src, open(out + "/" + member + ".part", "wb") as dst:
+    shutil.copyfileobj(src, dst, 1 << 20)
+PYUNZIP
+   mv -f "$3/$2.part" "$3/$2"
+}
+
+# finish <tmp folder> <system zip name> <vendor zip name> <system sha> <vendor sha>: SHA256SUMS + SOURCE, into place
+finish() {
+   local t=$1
+   (cd "$t" && sha256sum system.img vendor.img > SHA256SUMS)
+   printf 'system %s sha256 %s\nvendor %s sha256 %s\nfetched %s\n' "$2" "$4" "$3" "$5" "$(date '+%F %T')" > "$t/SOURCE"
+   chmod 644 "$t"/*
+   mv -f "$t/system.img" "$t/vendor.img" "$t/SHA256SUMS" "$t/SOURCE" "$IMG/"
+   rm -rf "${t:?}"
+   check || die "the images do not match their sums after unpacking"
+   echo "images: ready in $IMG ($(du -sh "$IMG" | cut -f1)); $(head -n 2 "$IMG/SOURCE" | awk '{print $2}' | tr '\n' ' ')"
+}
+
+newdir() {
+   # 0.13.1: the system copy's images folder lies on the data partition (its parent is made at the first use)
+   [ -d "$(dirname "$IMG")" ] || mkdir -p -m 755 "$(dirname "$IMG")" || die "cannot make $(dirname "$IMG")"
+   [ -d "$IMG" ] && [ ! -L "$IMG" ] || { rm -f "$IMG"; mkdir -m 755 "$IMG"; } || die "cannot make $IMG"
+   chown root:root "$IMG" && chmod 755 "$IMG"
+   rm -rf "$IMG"/.new.*
+   mktemp -d "$IMG/.new.XXXXXX"
+}
+
+space() {   # space <GB>
+   local free
+   free=$(df -Pk "$IMG" | awk 'NR == 2 { print int($4 / 1024 / 1024) }')
+   [ "$free" -ge "$1" ] || die "not enough free space in $IMG: $free GB free, $1 GB needed"
+}
+
+# 0.13.2: how far the download is, for the desktop's Android tile ("Downloading Android... 45 %") and Settings >
+# Android: /run/gobo-android/download.state "download <percent> pid <pid>" | "checking pid <pid>" | "unpacking pid
+# <pid>" (readers check the pid: /run is on disk); removed at the end, also on failure
+DLSTATE=/run/gobo-android/download.state
+dl_state() {
+   [ -d /run/gobo-android ] && [ ! -L /run/gobo-android ] || { mkdir -p -m 755 /run/gobo-android || return 0; }
+   [ "$(stat -c %u /run/gobo-android)" = 0 ] && [ ! -L $DLSTATE ] || return 0
+   echo "$1 pid $$" > $DLSTATE.new && chmod 644 $DLSTATE.new && mv -f $DLSTATE.new $DLSTATE
+}
+# sizes (bytes) of what the newest download is, from Waydroid's list (Settings > Android shows them before it starts)
+sizes() {
+   local s v ssz vsz
+   s=$(newest "$SYSTEM_OTA"); v=$(newest "$VENDOR_OTA")
+   read -r _ _ ssz _ _ <<< "$s"; read -r _ _ vsz _ _ <<< "$v"
+   echo "system=$ssz"; echo "vendor=$vsz"; echo "download=$((ssz + vsz))"
+}
+
+download() {
+   local t s v sf ss vf vs got ssz vsz before=0 total pct last=-1 l rc
+   s=$(newest "$SYSTEM_OTA"); v=$(newest "$VENDOR_OTA")
+   read -r sf ss ssz _ su <<< "$s"; read -r vf vs vsz _ vu <<< "$v"
+   total=$((ssz + vsz)); [ "$total" -gt 0 ] || total=1
+   t=$(newdir)
+   space 4
+   trap 'rm -f $DLSTATE' EXIT
+   dl_state "download 0"
+   for f in "$sf $ss $su $ssz" "$vf $vs $vu $vsz"
+   do
+      read -r name sum url fsz <<< "$f"
+      echo "downloading $name ($((fsz / 1048576)) MB)"
+      # the progress bar of curl as lines (percent of this file -> percent of both, every 1 %)
+      { curl -fL --retry 3 --progress-bar -o "$t/$name" "$url" 2>&1 >&3 3>&- | tr '\r' '\n' | while read -r l
+        do
+           l=$(echo "$l" | sed -n 's/.* \([0-9]\{1,3\}\)\.[0-9]%$/\1/p')
+           [ -n "$l" ] || continue
+           pct=$(( (before + fsz * l / 100) * 100 / total ))
+           [ "$pct" != "$last" ] || continue
+           last=$pct; dl_state "download $pct"
+           [ $((pct % 5)) = 0 ] && echo "   $pct %"
+        done; rc=${PIPESTATUS[0]}; } 3>&1
+      [ "$rc" = 0 ] || die "download failed: $url"
+      before=$((before + fsz))
+      dl_state "checking"
+      got=$(sha256sum "$t/$name" | cut -d' ' -f1)
+      [ "$got" = "$sum" ] || { rm -rf "${t:?}"; die "$name: sha256 $got, Waydroid's list says $sum (not used)"; }
+      echo "sha256 ok: $name"
+   done
+   echo "unpacking (a minute)"
+   dl_state "unpacking"
+   unpack "$t/$sf" system.img "$t"; unpack "$t/$vf" vendor.img "$t"
+   rm -f "$t/$sf" "$t/$vf"
+   finish "$t" "$sf" "$vf" "$ss" "$vs"
+}
+
+import() {
+   local d t sf vf ss vs want got
+   d=$(readlink -f "$1") && [ -d "$d" ] || die "no such folder: $1"
+   t=$(newdir)
+   space 3
+   if [ -f "$d/system.img" ] && [ -f "$d/vendor.img" ] && [ -f "$d/SHA256SUMS" ]
+   then
+      grep -qE '^[0-9a-f]{64}  system\.img$' "$d/SHA256SUMS" && grep -qE '^[0-9a-f]{64}  vendor\.img$' "$d/SHA256SUMS" ||
+         die "$d/SHA256SUMS is not a kit's"
+      echo "copying the images from $d"
+      cp "$d/system.img" "$d/vendor.img" "$t/"
+      (cd "$t" && grep -E '  (system|vendor)\.img$' "$d/SHA256SUMS" | sha256sum -c --quiet -) || { rm -rf "${t:?}"; die "the copied images do not match $d/SHA256SUMS"; }
+      cp "$d/SOURCE" "$t/SOURCE.old" 2> /dev/null
+      sf=$(awk '$1 == "system" { print $2 }' "$d/SOURCE" 2> /dev/null); vf=$(awk '$1 == "vendor" { print $2 }' "$d/SOURCE" 2> /dev/null)
+      ss=$(awk '$1 == "system" { print $4 }' "$d/SOURCE" 2> /dev/null); vs=$(awk '$1 == "vendor" { print $4 }' "$d/SOURCE" 2> /dev/null)
+      rm -f "$t/SOURCE.old"
+      finish "$t" "${sf:-unknown}" "${vf:-unknown}" "${ss:-unknown}" "${vs:-unknown}"
+      return
+   fi
+   sf=$(cd "$d" && ls *-VANILLA-waydroid_x86_64-system.zip 2> /dev/null | sort | tail -n 1)
+   vf=$(cd "$d" && ls *-MAINLINE-waydroid_x86_64-vendor.zip 2> /dev/null | sort | tail -n 1)
+   [ -n "$sf" ] && [ -n "$vf" ] || { rm -rf "${t:?}"; die "$d has neither a kit's images nor the two zips (*-VANILLA-waydroid_x86_64-system.zip, *-MAINLINE-waydroid_x86_64-vendor.zip)"; }
+   for f in "$sf" "$vf"
+   do
+      if [ -f "$d/$f.sha256" ]
+      then want=$(awk 'NR == 1 { print $1 }' "$d/$f.sha256")
+      else
+         want=$( { newest "$SYSTEM_OTA"; newest "$VENDOR_OTA"; } | awk -v f="$f" '$1 == f { print $2 }')
+         [ -n "$want" ] || { rm -rf "${t:?}"; die "$f: no $f.sha256 next to it and not the newest in Waydroid's list: cannot check it"; }
+      fi
+      [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { rm -rf "${t:?}"; die "$f.sha256 is not a sha256"; }
+      echo "checking $f"
+      got=$(sha256sum "$d/$f" | cut -d' ' -f1)
+      [ "$got" = "$want" ] || { rm -rf "${t:?}"; die "$f: sha256 $got, expected $want (not used)"; }
+      [ "$f" = "$sf" ] && ss=$want || vs=$want
+   done
+   echo "unpacking (a minute)"
+   unpack "$d/$sf" system.img "$t"; unpack "$d/$vf" vendor.img "$t"
+   finish "$t" "$sf" "$vf" "$ss" "$vs"
+}
+
+case "${1:-}:$#" in
+   check:1)    if check; then echo "images: ok ($(head -n 2 "$IMG/SOURCE" 2> /dev/null | awk '{print $2}' | tr '\n' ' '))"; else echo "images: missing or damaged"; exit 1; fi ;;
+   download:1) download ;;
+   sizes:1)    sizes ;;   # 0.13.2: download sizes from Waydroid's list (Settings > Android)
+   import:2)   import "$2" ;;
+   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

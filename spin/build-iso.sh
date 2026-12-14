@@ -34,7 +34,7 @@ PROGRAMS_FROM=${PROGRAMS_FROM:-}
 PROGRAMS2_FROM=${PROGRAMS2_FROM:-$PROGRAMS_FROM}
 ISO=${ISO:-/dev/sr0}
 XORRISO=${XORRISO:-$B/xorriso-inst/bin/xorriso}
-VERSION=${VERSION:-0.10}
+VERSION=${VERSION:-0.13.6}
 SIGNING_KEY=${SIGNING_KEY:-/dev/shm/gobo-update-signing.pem}
 PUBKEY=${PUBKEY:-$REPO/spin/ab/update-signing.pub.pem}
 # GoboRefined = the spin's name (unofficial, based on GoboLinux 017.01). The volume label below must
@@ -52,10 +52,11 @@ trap 'rm -f "$SIGNING_KEY"' EXIT
 [ -s "$PUBKEY" ] || { echo "no public key at $PUBKEY"; exit 1; }
 
 echo "== taking installer, look and spin files from the checkout $REPO"
-rm -rf gobo11 ab firmware settings
+rm -rf gobo11 ab firmware settings browser lanes android
 cp "$REPO/installer/gobo-install" gobo-install
 cp "$REPO/spin/welcome.src" welcome.src
 cp "$REPO/spin/gobo-command-not-found" gobo-command-not-found
+cp "$REPO/spin/kernel-eol" kernel-eol
 # software-install.txt rides on the ISO for users; fall back if the checkout omitted the md
 if [ -f "$REPO/docs/software-install.md" ]
 then cp "$REPO/docs/software-install.md" software-install.txt
@@ -67,11 +68,14 @@ cp -r "$REPO/spin/ab" ab
 cp -r "$REPO/spin/firmware" firmware
 cp -r "$REPO/spin/settings" settings
 cp -r "$REPO/spin/browser" browser
+cp -r "$REPO/spin/lanes" lanes
+cp -r "$REPO/spin/android" android   # 0.13.1: the Android pieces (make-kit.sh --system and the wrappers below)
+rm -rf android/__pycache__
 bash -n gobo-install
-bash -n browser/gobo-browser-update && python3 -m py_compile browser/gobo-pgp-verify && rm -rf browser/__pycache__
-bash -n settings/gobo-app-check && bash -n settings/gobo-devices-scan && sh -n settings/gobo-devices && bash -n settings/gobo-settings-helper && bash -n settings/gobo-report && sh -n settings/gobo-settings && sh -n settings/gobo-askpass && sh -n settings/gobo-bt-agent && sh -n settings/gobo-sound-profile && sh -n settings/gobo-menu-editor && sh -n settings/gobo-appimage-install && sh -n settings/gobo-boost-run && sh -n settings/gobo-gpu-env && sh -n settings/gobo-install-app && bash -n settings/gobo-archive && sh -n settings/gobo-archive-gui
-for f in settings/*.lua settings/pages/*.lua; do luac -p $f; done
-sh -n ab/gobo-system-disk && bash -n ab/gobo-update && bash -n ab/gobo-make-system && bash -n ab/gobo-power-button && bash -n ab/dracut/90goboab/module-setup.sh
+bash -n browser/gobo-browser-update && bash -n lanes/gobo-lane && python3 -m py_compile browser/gobo-pgp-verify settings/gobo-drop-server && rm -rf browser/__pycache__ settings/__pycache__
+bash -n settings/gobo-app-check && bash -n settings/gobo-devices-scan && sh -n settings/gobo-devices && bash -n settings/gobo-settings-helper && bash -n settings/gobo-report && sh -n settings/gobo-settings && sh -n settings/gobo-askpass && sh -n settings/gobo-bt-agent && sh -n settings/gobo-sound-profile && sh -n settings/gobo-menu-editor && sh -n settings/gobo-appimage-install && sh -n settings/gobo-boost-run && sh -n settings/gobo-gpu-env && sh -n settings/gobo-install-app && bash -n settings/gobo-archive && sh -n settings/gobo-archive-gui && sh -n settings/gobo-lxdm-splash && sh -n settings/gobo-render-splashes && sh -n settings/gobo-drop && sh -n settings/gobo-autostart-run && bash -n settings/gobo-net && bash -n settings/gobo-net-enterprise && sh -n settings/gobo-portal-signin   # 0.12.0: + network
+for f in settings/*.lua settings/pages/*.lua settings/gobo-portal-settings gobo11/awesome/spin/network.lua gobo11/awesome/spin/gobonet_menu.lua; do luac -p $f; done   # 0.12.0: + the taskbar's network files
+sh -n ab/gobo-system-disk && bash -n ab/gobo-update && bash -n ab/gobo-update-check && bash -n ab/gobo-make-system && bash -n ab/gobo-power-button && bash -n ab/gobo-sleep && bash -n ab/dracut/90goboab/module-setup.sh
 bash -n ab/gobo-firewall && sh -n gobo11/apply.sh   # 0.9.1
 for f in ab/dracut/90goboab/goboab-*.sh; do sh -n $f; done
 sh -n ab/mount.ntfs   # 0.10.2
@@ -85,8 +89,8 @@ grep -q "PRIVATE KEY" "$PUBKEY" && { echo "$PUBKEY holds a private key"; exit 1;
 
 echo "== adding programs to the live image"
 EXTRA="XRandR-Tool Inter JetBrains-Mono Papirus-Icon-Theme Menu-Cache LibFM PCManFM PaVuControl LxRandr LXDM
-       Udevil USB-ModeSwitch OnlyOffice CopyQ GoboFiles L3afpad Dnsmasq Linux-Firmware SOF-Firmware SBC
-       Intel-Microcode Firefox Btrfs-Progs Rsync LibVA LibVA-Utils"   # 0.8.5: + SBC (Bluetooth audio codec); 0.9.1: + Intel-Microcode, Firefox ESR (replaces the stock 136.0); 0.10: + Btrfs-Progs, Rsync (btrfs layout); 0.10.3: + LibVA 2.24.1 (replaces the stock 2.7.0), LibVA-Utils (vainfo)
+       Udevil USB-ModeSwitch OnlyOffice CopyQ GoboFiles L3afpad Linux-Firmware SOF-Firmware SBC
+       Intel-Microcode Firefox Btrfs-Progs Rsync LibVA LibVA-Utils"   # 0.8.5: + SBC (Bluetooth audio codec); 0.9.1: + Intel-Microcode, Firefox ESR (replaces the stock 136.0); 0.10: + Btrfs-Progs, Rsync (btrfs layout); 0.10.3: + LibVA 2.24.1 (replaces the stock 2.7.0), LibVA-Utils (vainfo); 0.10.10: Dnsmasq moved to EXTRA2 (2.93)
 # kernel modules are not linked by SymlinkProgram (/System/Index/lib/modules is a link into Linux)
 MODULES="RTL8852AU"
 # 0.9.1: the kernel is built by the step "linux" (spin/build-programs.sh); its version is the one
@@ -104,7 +108,17 @@ done
 # loader and vulkaninfo, glxinfo/eglinfo/glxgears. One /Programs/<Name>/<Version> folder each, the version
 # that Current names there. (Overlay attributes of the build root's upper folder are not copied.)
 # 0.10.7: + CryptSetup 2.8.8 (replaces 2.3.0: BitLocker volumes with a clear key)
-EXTRA2="LibDRM LibGLVnd Mesa Vulkan-Loader Vulkan-Tools Mesa-Demos CryptSetup"
+# 0.10.9 (P5a): + security & network core (OpenSSL 3.5 LTS + 1.1.1w compat, Sudo, Curl, OpenSSH,
+# WPA_Supplicant, GnuTLS/Nettle/LibTasn1, Wget, Git, ZLib, Expat, LibWebP, FreeType)
+# 0.10.10 (P5b): + BlueZ 5.88, Dnsmasq 2.93, DBus 1.16.4, GLib/ATK/HarfBuzz/GDK-Pixbuf/GTK+ 3,
+# LibPNG, LibJPEG-Turbo, TIFF 4.7.2 (+ 4.1.0 compat), LibXML2 2.13.9, SQLite, LibArchive, P11-Kit, PCRE2
+# 0.10.12 (P5c): + XorgProto, LibXcvt, Pixman, Xorg-Server 21.1, XF86 input/video ABI drivers, Python 3.13 runtime
+# 0.11.4: + Wayland client libs, GSettings-Desktop-Schemas, minimal GVfs (FTP/FTPS/SFTP), Stage-2 LibFM (Wi-Fi File Drop sidebar)
+# 0.11.6: + Stage-2 PCManFM (merged GtkHeaderBar menubar + flat GoboRefined _ [] x buttons)
+# 0.11.8: + the sound stack: ALSA-Lib, ALSA-UCM-Conf, ALSA-Utils 1.2.16, PulseAudio 17.0 (replace 1.2.2/1.2.1 and 13.0)
+# 0.13.3: + Liberation fonts, GmmLib + Intel-Media-Driver (VA-API iHD), Duktape + Elogind + Polkit + Polkit-Gnome (new programs)
+EXTRA2="LibDRM LibGLVnd Mesa Vulkan-Loader Vulkan-Tools Mesa-Demos CryptSetup ZLib Expat LibWebP FreeType OpenSSL-Compat OpenSSL Sudo Curl OpenSSH WPA_Supplicant Nettle LibTasn1 GnuTLS Wget Git Dnsmasq LibPNG LibJPEG-Turbo TIFF LibXML2 SQLite LibArchive P11-Kit PCRE2 DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto LibXcvt Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python Wayland GSettings-Desktop-Schemas GVfs LibFM PCManFM ALSA-Lib ALSA-UCM-Conf ALSA-Utils PulseAudio Unbound
+       Liberation-Fonts GmmLib Intel-Media-Driver Duktape Elogind Polkit Polkit-Gnome"
 for prog in $EXTRA2
 do
    v=$(readlink "$PROGRAMS2_FROM/Programs/$prog/Current" 2> /dev/null || true)
@@ -120,7 +134,8 @@ done
 # version next to the new one (20250309-GIT, 1.4.2): keep only the new version (Current)
 # (0.9.1: the same for Firefox: ESR instead of the stock 136.0_bin; 0.10.3: LibVA 2.24.1 instead of 2.7.0)
 # (0.10.4: the same for Mesa, LibDRM, LibGLVnd: the stage-2 versions above instead of 017.01's)
-# (0.10.7: CryptSetup 2.8.8 instead of 2.3.0; its old index links are removed below)
+# (0.10.7: CryptSetup 2.8.8 instead of 2.3.0; 0.10.9 P5a stock versions are dropped below AFTER
+# glibc-switch.sh so stock OpenSSL 1.1.1d remains linked for glibc-switch.sh's openssl passwd check)
 for prog in Linux-Firmware SOF-Firmware Firefox LibVA Mesa LibDRM LibGLVnd CryptSetup
 do
    cur=$(readlink $R/Programs/$prog/Current)
@@ -154,29 +169,40 @@ then
 fi
 [ -f $R/System/Kernel/Boot/kernel-$KREL ] && [ "$(readlink $R/System/Kernel/Boot/kernel)" = "kernel-$KREL" ] ||
    { echo "kernel $KREL is not in /System/Kernel/Boot"; exit 1; }
-# 0.8.5: Bluetooth audio. PulseAudio 13.0's Bluetooth modules (build step pulseaudio-bluetooth) go
-# next to the stock modules; default.pa (both copies: ProfileInstall installs the Defaults one)
-# loads module-bluetooth-policy and module-bluetooth-discover (spin/ab/pulse-bluetooth.pa)
-PAMOD=$R/Programs/PulseAudio/13.0/lib/pulse-13.0/modules
-[ -d "$PAMOD" ] || { echo "no stock PulseAudio 13.0 modules folder"; exit 1; }
-for f in libbluez5-util module-bluez5-discover module-bluez5-device module-bluetooth-discover module-bluetooth-policy
+# 0.11.8: PulseAudio 17.0 (stage 2, EXTRA2 above) replaces 13.0 and 0.8.5's Bluetooth modules for it (the
+# pulseaudio-bluetooth step is still built in stage 1, so stage 2 stays cached, but no longer used). Its own
+# configuration becomes the Settings (stock 13.0's default.pa, daemon.conf ... go): 17.0's default.pa loads
+# the Bluetooth modules itself. ProfileInstall copies Resources/Defaults/Settings, which is the same.
+PAV=$(readlink $R/Programs/PulseAudio/Current)
+[ "$PAV" = 17.0 ] && [ -f $R/Programs/PulseAudio/17.0/Resources/Defaults/Settings/pulse/default.pa ] ||
+   { echo "PulseAudio 17.0 is not the Current version (-> $PAV) or has no default configuration"; exit 1; }
+rm -rf $R/Programs/PulseAudio/Settings
+cp -a $R/Programs/PulseAudio/17.0/Resources/Defaults/Settings $R/Programs/PulseAudio/Settings
+grep -q '^load-module module-bluetooth-discover' $R/Programs/PulseAudio/Settings/pulse/default.pa ||
+   { echo "PulseAudio 17.0's default.pa does not load the Bluetooth modules"; exit 1; }
+# 0.13.3: the settings of the new stage-2 programs (EXTRA2 copies only the version folder): Elogind's logind.conf /
+# sleep.conf (power handling off), Polkit's rules.d and PAM file
+for prog in Elogind Polkit
 do
-   src="$PROGRAMS_FROM/Programs/PulseAudio-Bluetooth/13.0/lib/pulse-13.0/modules/$f.so"
-   [ -f "$src" ] || { echo "PulseAudio Bluetooth module $f not built"; exit 1; }
-   install -m 755 "$src" $PAMOD/
+   d=$R/Programs/$prog/$(readlink $R/Programs/$prog/Current)/Resources/Defaults/Settings
+   [ -d "$d" ] || { echo "$prog has no default settings ($d)"; exit 1; }
+   rm -rf $R/Programs/$prog/Settings && cp -a "$d" $R/Programs/$prog/Settings
 done
-for pa in $R/Programs/PulseAudio/Settings/pulse/default.pa $R/Programs/PulseAudio/13.0/Resources/Defaults/Settings/pulse/default.pa
-do
-   [ -f $pa ] || { echo "missing $pa"; exit 1; }
-   grep -q 'module-bluetooth-discover' $pa && continue
-   awk -v ins="$REPO/spin/ab/pulse-bluetooth.pa" '/^### Automatically connect sink and source if JACK server is present/ && !done { while ((getline l < ins) > 0) print l; done = 1 } { print } END { if (!done) exit 1 }' $pa > $pa.new ||
-      { echo "default.pa: JACK block not found in $pa"; exit 1; }
-   mv $pa.new $pa
-   grep -q '^load-module module-bluetooth-discover' $pa || { echo "default.pa not changed: $pa"; exit 1; }
-done
+grep -qx 'HandlePowerKey=ignore' $R/Programs/Elogind/Settings/elogind/logind.conf &&
+   grep -qx 'HandleLidSwitch=ignore' $R/Programs/Elogind/Settings/elogind/logind.conf ||
+   { echo "elogind's logind.conf does not leave the power key and the lid alone"; exit 1; }
 # Login screen theme files (title image "GoboRefined", wallpaper, CSS) from spin/lxdm in the
 # checkout, so a theme change does not depend on the copy built into /Programs/LXDM.
 install -m 644 "$REPO"/spin/lxdm/Gobo11/* $R/Programs/LXDM/0.5.3/share/lxdm/themes/Gobo11/
+# 0.13.1 stage 4c: LXDM's PostLogout from the checkout as well (it now also stops Android with the session that
+# started it), so the change does not need the LXDM program step built again
+[ -d $R/Programs/LXDM/Settings/lxdm ] || { echo "no LXDM settings folder in the image"; exit 1; }
+install -m 755 "$REPO"/spin/lxdm/PostLogout $R/Programs/LXDM/Settings/lxdm/PostLogout
+# 0.13.3: LXDM's PAM file from the checkout too (+ pam_elogind: the session is registered with elogind)
+for f in $R/Programs/LXDM/Settings/pam.d/lxdm $R/Programs/LXDM/0.5.3/Resources/Defaults/Settings/pam.d/lxdm
+do if [ -d "$(dirname $f)" ]; then install -m 644 "$REPO"/spin/lxdm/pam.d-lxdm $f; fi
+done
+grep -q 'pam_elogind' $R/Programs/LXDM/Settings/pam.d/lxdm || { echo "LXDM's PAM file has no pam_elogind"; exit 1; }
 # 0.10.5: the login screen starts no accessibility (AT-SPI) bus. LXDM runs its GTK greeter as root;
 # GTK's accessibility bridge started a root session bus (D-Bus autolaunch) and a root
 # at-spi-bus-launcher, which left AT_SPI_BUS on the X root window. The session reuses that X server,
@@ -191,6 +217,8 @@ then
 fi
 printf '%s\n' '#!/bin/sh' \
    '# GoboRefined 0.10.5: no accessibility bus at the login screen (see spin/build-iso.sh)' \
+   '# GoboRefined 0.11.3: rotate Minecraft-style login banner splash before greeter loads login.png' \
+   '/System/Index/bin/gobo-lxdm-splash >/dev/null 2>&1 || true' \
    'export NO_AT_BRIDGE=1 GTK_A11Y=none' \
    'exec /Programs/LXDM/0.5.3/lib/lxdm-greeter-gtk.bin "$@"' > $G
 chmod 755 $G
@@ -201,9 +229,9 @@ install -m 755 gobo-command-not-found $P/1.0/bin/gobo-command-not-found
 # 0.8 A/B system: update tool, system tree builder (used by gobo-install and below), the
 # initramfs module, the update signing key (public), the cache list, the udev rule that keeps
 # the GOBO_* partitions away from devmon/udevil.
-install -m 755 ab/gobo-update $P/1.0/bin/gobo-update
+install -m 755 ab/gobo-update ab/gobo-update-check $P/1.0/bin/
 install -m 755 ab/gobo-make-system $P/1.0/bin/gobo-make-system
-install -m 755 ab/gobo-power-button $P/1.0/bin/gobo-power-button   # 0.8.1 (acpid rule: gobo-make-system)
+install -m 755 ab/gobo-power-button ab/gobo-sleep $P/1.0/bin/   # 0.8.1: power button; 0.11.5: suspend-to-RAM (acpid rules: gobo-make-system)
 # 0.8.1: Xorg input hot-plug (X -> gobo-xorg link: gobo-make-system)
 install -m 755 ab/gobo-xorg $P/1.0/bin/gobo-xorg
 # 0.8.2: "is this device on the system disk?" for the udev rule below and devmon (xinitrc)
@@ -214,7 +242,7 @@ chmod 755 $P/1.0/lib/gobo-udev-dev.so
 mkdir -p $P/1.0/share/gobo-update/dracut $P/1.0/lib/udev/rules.d
 cp -r ab/dracut/90goboab $P/1.0/share/gobo-update/dracut/
 chmod 755 $P/1.0/share/gobo-update/dracut/90goboab/*.sh
-install -m 644 ab/generated-caches ab/grub.cfg.in $P/1.0/share/gobo-update/
+install -m 644 ab/generated-caches ab/grub.cfg.in kernel-eol $P/1.0/share/gobo-update/
 # the public key updates for this image must be signed with (the project's, or the builder's own)
 install -m 644 "$PUBKEY" $P/1.0/share/gobo-update/update-signing.pub.pem
 install -m 644 ab/80-gobo-internal.rules $P/1.0/lib/udev/rules.d/
@@ -229,15 +257,28 @@ install -m 644 ab/20-gobo-modesetting.conf ab/30-gobo-touchpad.conf $R/System/Se
 mkdir -p $P/1.0/lib/firmware
 install -m 644 firmware/wireless-regdb/regulatory.db firmware/wireless-regdb/regulatory.db.p7s $P/1.0/lib/firmware/
 # 0.8.2: Settings app (Lua + lgi + GTK 3), its root helper, askpass, system report
-install -m 755 settings/gobo-settings settings/gobo-settings-helper settings/gobo-askpass settings/gobo-report settings/gobo-bt-agent settings/gobo-sound-profile settings/gobo-devices settings/gobo-devices-scan settings/gobo-app-check settings/gobo-pin-to-start settings/gobo-menu-editor settings/gobo-appimage-install settings/gobo-boost-run settings/gobo-gpu-env settings/gobo-install-app settings/gobo-archive settings/gobo-archive-gui $P/1.0/bin/   # 0.9.6: + gobo-pin-to-start; 0.10.6: + start menu editor, AppImage install; 0.10.7: + boost mode, GPU session env; 0.10.8: + one installer, archives
+# 0.13.3: the desktop Trash icon's command (a drop on it trashes the files), from the checkout: the GoboFiles program
+# step need not be built again
+# (0.13.3 build: read from "$REPO"/spin/gobofiles: $B has no copy of that folder, and the former
+# "sh -n ... && install" let the missing file pass silently)
+sh -n "$REPO"/spin/gobofiles/gobo-trash-drop || { echo "gobo-trash-drop is missing or has a syntax error"; exit 1; }
+install -m 755 "$REPO"/spin/gobofiles/gobo-trash-drop $P/1.0/bin/gobo-trash-drop
+install -m 755 settings/gobo-settings settings/gobo-settings-helper settings/gobo-askpass settings/gobo-report settings/gobo-bt-agent settings/gobo-sound-profile settings/gobo-devices settings/gobo-devices-scan settings/gobo-app-check settings/gobo-pin-to-start settings/gobo-menu-editor settings/gobo-appimage-install settings/gobo-boost-run settings/gobo-gpu-env settings/gobo-install-app settings/gobo-archive settings/gobo-archive-gui settings/gobo-portal-settings settings/gobo-lxdm-splash settings/gobo-render-splashes settings/gobo-drop settings/gobo-drop-server settings/gobo-autostart-run settings/gobo-wm-moveresize settings/gobo-screenshot-keys settings/gobo-net settings/gobo-net-enterprise settings/gobo-portal-signin $P/1.0/bin/   # 0.13.6: + gobo-screenshot-keys (XInput2 Print/Win+Shift+S during app menu grabs); 0.12.0: + gobo-net (sign-in check, Private DNS), eduroam form, sign-in window; 0.11.7: + gobo-wm-moveresize (Chrome/Electron frame move+resize); 0.9.6: + gobo-pin-to-start; 0.10.6: + start menu editor, AppImage install; 0.10.7: + boost mode, GPU session env; 0.10.8: + one installer, archives; 0.10.11: + XDG portal settings; 0.11.3: + LXDM rotating splashes; 0.11.4: + Wi-Fi File Drop; 0.11.6: + autostart runner
+mkdir -p $P/1.0/share/dbus-1/services
+install -m 644 settings/org.freedesktop.portal.Desktop.service $P/1.0/share/dbus-1/services/
 # P3: Firefox ESR browser updater + RFC 4880 RSA OpenPGP verifier + pinned Mozilla release key
 install -m 755 browser/gobo-browser-update browser/gobo-pgp-verify $P/1.0/bin/
 mkdir -p $P/1.0/share/gobo-browser-update
 install -m 644 browser/mozilla-release-key.asc $P/1.0/share/gobo-browser-update/mozilla-release-key.asc
+# 0.11.2: Rolling app lanes (pluggable standard: Firefox ESR pre-installed + Google Chrome opt-in)
+install -m 755 lanes/gobo-lane $P/1.0/bin/gobo-lane
+mkdir -p $P/1.0/share/gobo-lanes/firefox-esr $P/1.0/share/gobo-lanes/google-chrome
+install -m 644 lanes/firefox-esr/lane.conf $P/1.0/share/gobo-lanes/firefox-esr/lane.conf
+install -m 644 lanes/google-chrome/lane.conf lanes/google-chrome/signing-key.asc $P/1.0/share/gobo-lanes/google-chrome/
 mkdir -p $P/1.0/share/gobo-settings/pages $P/1.0/share/applications
-install -m 644 settings/main.lua settings/common.lua settings/bt-agent.lua settings/pactl.lua settings/sound-profile.lua settings/menu-editor.lua settings/install-app.lua settings/app-detect.lua settings/archive.lua settings/asar-file.py settings/appimage-meta.lua settings/appimage-fixicons.lua $P/1.0/share/gobo-settings/   # 0.8.4: + Bluetooth pairing agent, 0.8.5: + sound card watcher; 0.10.8: install-app.lua (replaces appimage-install.lua), app-detect, archive, asar-file.py
+install -m 644 settings/main.lua settings/common.lua settings/bt-agent.lua settings/pactl.lua settings/sound-profile.lua settings/menu-editor.lua settings/install-app.lua settings/app-detect.lua settings/archive.lua settings/asar-file.py settings/appimage-meta.lua settings/appimage-fixicons.lua settings/qrcode.lua settings/gobo-drop.lua $P/1.0/share/gobo-settings/   # 0.8.4: + Bluetooth pairing agent, 0.8.5: + sound card watcher; 0.10.8: install-app.lua (replaces appimage-install.lua), app-detect, archive, asar-file.py; 0.10.11: + qrcode.lua; 0.11.4: + gobo-drop.lua
 install -m 644 settings/pages/*.lua $P/1.0/share/gobo-settings/pages/
-install -m 644 settings/gobo-settings.desktop $P/1.0/share/applications/
+install -m 644 settings/gobo-settings.desktop settings/gobo-drop.desktop $P/1.0/share/applications/
 # 0.10.8: the double click on AppImages and archives ("Install or just run once?", "Extract?"); the
 # defaults for those types are written into the system mimeapps.list by gobo-settings-helper
 install -m 644 settings/gobo-install-app.desktop $P/1.0/share/applications/
@@ -248,9 +289,40 @@ install -m 644 settings/gobo-devices.desktop $P/1.0/share/applications/
 # the kernel security settings (both loaded by BootUp lines from gobo-make-system)
 install -m 644 settings/simple-apps.default $P/1.0/share/gobo-settings/
 install -m 755 ab/gobo-firewall $P/1.0/bin/gobo-firewall
+# 0.13.1 stage 4b: Android (Waydroid in a container: on screen 8, or as a window on a chosen monitor;
+# docs/android-plan.md). The pieces built in stage 2 (Cage + seatd, LXC, Waydroid with its gbinder/dbus/gi
+# modules) as one root-owned tree in GoboSpin, made by android/make-kit.sh --system (the layout the test kits
+# had); Android's data and images on the data partition (/Data/Variable/lib/waydroid, made at the first start,
+# kept over A/B updates and rollbacks). Nothing starts at boot; gobo-android (user) runs gobo-android-helper
+# (root, strict arguments) through sudo (sudoers below and in gobo-make-system).
+for f in android/gobo-android android/gobo-android-helper android/gobo-cage-helper android/gobo-android-images \
+         android/gobo-android-report android/gobo-android-fdroid android/make-kit.sh android/gobo-android-root
+do bash -n $f
+done
+sh -n android/gobo-android-user && sh -n android/gobo-cage-run && sh -n android/gobo-android-ui && sh -n android/gobo-android-keep
+python3 -m py_compile android/gobo-android-share android/gobo-apk-info && rm -rf android/__pycache__   # 0.13.2
+bash android/make-kit.sh --system "$PROGRAMS2_FROM/Programs" "$P/1.0/share/gobo-android"
+grep -qx 'VAR=/Data/Variable/lib/waydroid/var' $P/1.0/share/gobo-android/etc/layout &&
+   [ -x $P/1.0/share/gobo-android/cage/bin/cage ] && [ -x $P/1.0/share/gobo-android/lxc/bin/lxc-start ] &&
+   [ -f $P/1.0/share/gobo-android/waydroid/lib/waydroid/waydroid.py ] || { echo "android: the system copy is incomplete"; exit 1; }
+grep -q '"container_wayland_runtime_dir"' $P/1.0/share/gobo-android/waydroid/lib/waydroid/tools/config/__init__.py ||
+   { echo "android: Waydroid without the 4b patch (rebuild the waydroid step)"; exit 1; }
+install -m 755 android/gobo-android-user $P/1.0/bin/gobo-android
+install -m 755 android/gobo-android-root $P/1.0/bin/gobo-android-helper
 mkdir -p $P/1.0/share/gobo-firewall $P/1.0/share/gobo-security
 install -m 644 ab/firewall.rules $P/1.0/share/gobo-firewall/firewall.rules
 install -m 644 ab/gobo-sysctl.conf $P/1.0/share/gobo-security/sysctl.conf
+# 0.12.0: dhcpcd's hook for gobo-net (sign-in check, Private DNS, trusted networks), in the folder that
+# dhcpcd-run-hooks reads (taken from that script, so a dhcpcd with another layout stops the build here)
+RH=$(find $R/Programs/DHCPCD/ -name dhcpcd-run-hooks -type f | head -n 1)
+[ -n "$RH" ] || { echo "dhcpcd-run-hooks not found"; exit 1; }
+DHCPCD_HOOKS=$(grep -o '/[^ ]*/dhcpcd-hooks' "$RH" | head -n 1)
+[ -n "$DHCPCD_HOOKS" ] || { echo "no hook folder named in $RH"; exit 1; }
+hooks_real=$(chroot $R readlink -f "$DHCPCD_HOOKS")
+[ -n "$hooks_real" ] && [ -d "$R$hooks_real" ] || { echo "dhcpcd hook folder $DHCPCD_HOOKS missing"; exit 1; }
+ls "$R$hooks_real" | grep -q 'resolv' || { echo "$DHCPCD_HOOKS has no resolv.conf hook: not dhcpcd's hook folder"; exit 1; }
+install -m 644 settings/90-gobo-net.dhcpcd "$R$hooks_real/90-gobo-net"
+echo "dhcpcd hooks: $DHCPCD_HOOKS -> $hooks_real ($(ls "$R$hooks_real" | tr '\n' ' '))"
 mkdir -p $P/1.0/share/doc
 install -m 644 firmware/wireless-regdb/LICENSE $P/1.0/share/doc/wireless-regdb-LICENSE
 install -m 644 software-install.txt $P/1.0/share/doc/software-install.txt
@@ -259,7 +331,7 @@ mkdir -p $P/1.0/share/doc/goborefined-manual
 install -m 644 "$REPO/spin/manual/index.html" $P/1.0/share/doc/goborefined-manual/index.html
 [ -s "gobo11/templates/New document.docx" ] || { echo "missing look template New document.docx"; exit 1; }
 cp -r gobo11 $P/1.0/share/gobo11
-echo "GoboRefined (unofficial spin of GoboLinux 017.01): thin installer and desktop look." > $P/1.0/Resources/Description
+echo "GoboRefined (independent GoboLinux desktop): installer, A/B updates, settings and desktop look." > $P/1.0/Resources/Description
 echo "$VERSION" > $P/1.0/share/spin-version
 ln -sfn 1.0 $P/Current
 # never a private key in the image
@@ -291,14 +363,105 @@ xargs -0 -r rm -f < $B/old-libva-links
 # dropped too, after checking that nothing else in the image names libLLVM.so or libLLVM-9.so (Rust 1.41
 # carries its own libLLVM-9-rust-1.41.0-stable.so)
 : > $B/old-graphics-links
-# 0.10.7: the stock CryptSetup's links (its folder was dropped above; the name of its version is not fixed here)
-find $R/System/Index -xdev -lname '/Programs/CryptSetup/*' ! -lname "/Programs/CryptSetup/$(readlink $R/Programs/CryptSetup/Current)/*" -print0 >> $B/old-graphics-links
-echo "index links into the stock CryptSetup: $(tr -cd '\0' < $B/old-graphics-links | wc -c)"
+# 0.10.7 + 0.10.9 (P5a) + 0.10.10 (P5b) + 0.10.12 (P5c): drop replaced stock versions (now that glibc-switch.sh has finished)
+# and remove stale index links pointing at dropped stock versions before SymlinkProgram.
+# Nettle 3.5.1 (.so.7/.so.5) and TIFF 4.1.0 (.so.5) are KEPT side-by-side for stock binaries.
+for prog in ZLib Expat LibWebP FreeType OpenSSL Sudo Curl OpenSSH WPA_Supplicant LibTasn1 GnuTLS Wget Git LibPNG LibJPEG-Turbo LibXML2 SQLite LibArchive P11-Kit DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python PulseAudio ALSA-Lib ALSA-UCM-Conf ALSA-Utils
+do
+   cur=$(readlink $R/Programs/$prog/Current)
+   [ -n "$cur" ] && [ -d "$R/Programs/$prog/$cur" ] || { echo "$prog: no Current version"; exit 1; }
+   for d in $R/Programs/$prog/*/
+   do
+      d=${d%/}
+      case "$(basename "$d")" in
+         "$cur"|Settings|Current) ;;
+         *)
+            # Carry over GoboLinux Resources/{Defaults,Tasks,Environment} (used by ProfileInstall & StartTask)
+            for res in Defaults Tasks Environment
+            do
+               if [ -e "$d/Resources/$res" ] && [ ! -e "$R/Programs/$prog/$cur/Resources/$res" ]
+               then
+                  echo "carrying over $prog $(basename "$d") Resources/$res -> $cur"
+                  cp -a "$d/Resources/$res" "$R/Programs/$prog/$cur/Resources/"
+               fi
+            done
+            # Carry over GObject-Introspection typelibs (ATK, GDK-Pixbuf, GTK+) so Lua lgi / Settings keep working
+            if [ -d "$d/lib/girepository-1.0" ] && [ ! -d "$R/Programs/$prog/$cur/lib/girepository-1.0" ]
+            then
+               echo "carrying over $prog $(basename "$d") lib/girepository-1.0 -> $cur"
+               cp -a "$d/lib/girepository-1.0" "$R/Programs/$prog/$cur/lib/"
+            fi
+            # Carry over libgdk_pixbuf_xlib-2.0.so.0* from stock GDK-Pixbuf 2.40.0 (dropped in 2.42+)
+            if [ "$prog" = "GDK-Pixbuf" ] && ls "$d"/lib/libgdk_pixbuf_xlib-2.0.so.0* >/dev/null 2>&1
+            then
+               echo "carrying over GDK-Pixbuf $(basename "$d") libgdk_pixbuf_xlib-2.0.so.0* -> $cur"
+               cp -a "$d"/lib/libgdk_pixbuf_xlib-2.0.so.0* "$R/Programs/$prog/$cur/lib/"
+            fi
+            echo "dropping stock $prog $(basename "$d")"
+            rm -rf "$d"
+            ;;
+      esac
+   done
+done
+for prog in CryptSetup ZLib Expat LibWebP FreeType OpenSSL Sudo Curl OpenSSH WPA_Supplicant LibTasn1 GnuTLS Wget Git LibPNG LibJPEG-Turbo LibXML2 SQLite LibArchive P11-Kit DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python PulseAudio ALSA-Lib ALSA-UCM-Conf ALSA-Utils
+do
+   cur=$(readlink $R/Programs/$prog/Current)
+   find $R/System/Index -xdev -lname "/Programs/$prog/*" ! -lname "/Programs/$prog/$cur/*" -print0 >> $B/old-graphics-links
+done
+# Nettle 3.5.1 and TIFF 4.1.0 are kept side-by-side: unlink only their dev/bin links, keeping old runtime SONAMEs
+find $R/System/Index -xdev -lname '/Programs/Nettle/3.5.1/*' ! -name 'libnettle.so.7*' ! -name 'libhogweed.so.5*' -print0 >> $B/old-graphics-links
+find $R/System/Index -xdev -lname '/Programs/TIFF/4.1.0/*' ! -name 'libtiff.so.5*' ! -name 'libtiffxx.so.5*' -print0 >> $B/old-graphics-links
+echo "index links into replaced base programs: $(tr -cd '\0' < $B/old-graphics-links | wc -c)"
 for old in Mesa/19.3.3 LibDRM/2.4.100 LibGLVnd/1.2.0 LLVM/9.0.1
 do find $R/System/Index -xdev -lname "/Programs/$old/*" -print0 >> $B/old-graphics-links
 done
-echo "index links into Mesa 19.3.3, LibDRM 2.4.100, LibGLVnd 1.2.0, LLVM 9.0.1: $(tr -cd '\0' < $B/old-graphics-links | wc -c)"
+echo "index links into Mesa 19.3.3, LibDRM 2.4.100, LibGLVnd 1.2.0, LLVM 9.0.1 (+ base): $(tr -cd '\0' < $B/old-graphics-links | wc -c)"
 xargs -0 -r rm -f < $B/old-graphics-links
+# Re-link core shared libs immediately before chroot SymlinkProgram runs so nothing sees a missing lib
+ln -sfn /Programs/ZLib/$(readlink $R/Programs/ZLib/Current)/lib/libz.so.1 $R/System/Index/lib/libz.so.1
+ln -sfn /Programs/Expat/$(readlink $R/Programs/Expat/Current)/lib/libexpat.so.1 $R/System/Index/lib/libexpat.so.1
+ln -sfn /Programs/OpenSSL-Compat/$(readlink $R/Programs/OpenSSL-Compat/Current)/lib/libssl.so.1.1 $R/System/Index/lib/libssl.so.1.1
+ln -sfn /Programs/OpenSSL-Compat/$(readlink $R/Programs/OpenSSL-Compat/Current)/lib/libcrypto.so.1.1 $R/System/Index/lib/libcrypto.so.1.1
+ln -sfn /Programs/OpenSSL/$(readlink $R/Programs/OpenSSL/Current)/lib/libssl.so.3 $R/System/Index/lib/libssl.so.3
+ln -sfn /Programs/OpenSSL/$(readlink $R/Programs/OpenSSL/Current)/lib/libcrypto.so.3 $R/System/Index/lib/libcrypto.so.3
+ln -sfn /Programs/PCRE2/$(readlink $R/Programs/PCRE2/Current)/lib/libpcre2-8.so.0 $R/System/Index/lib/libpcre2-8.so.0
+ln -sfn /Programs/GLib/$(readlink $R/Programs/GLib/Current)/lib/libglib-2.0.so.0 $R/System/Index/lib/libglib-2.0.so.0
+ln -sfn /Programs/LibXML2/$(readlink $R/Programs/LibXML2/Current)/lib/libxml2.so.2 $R/System/Index/lib/libxml2.so.2
+ln -sfn /Programs/LibPNG/$(readlink $R/Programs/LibPNG/Current)/lib/libpng16.so.16 $R/System/Index/lib/libpng16.so.16
+ln -sfn /Programs/DBus/$(readlink $R/Programs/DBus/Current)/lib/libdbus-1.so.3 $R/System/Index/lib/libdbus-1.so.3
+ln -sfn /Programs/Pixman/$(readlink $R/Programs/Pixman/Current)/lib/libpixman-1.so.0 $R/System/Index/lib/libpixman-1.so.0
+ln -sfn /Programs/Python/$(readlink $R/Programs/Python/Current)/bin/python3 $R/System/Index/bin/python3
+# 0.10.9 + 0.10.10 + 0.10.12: setuid bits cleared by stage2_resources chown -R root:root, plus fusermount3 & Xorg
+chmod 4755 "$R/Programs/Sudo/$(readlink $R/Programs/Sudo/Current)/bin/sudo"
+chmod 4755 "$R/Programs/Xorg-Server/$(readlink $R/Programs/Xorg-Server/Current)/bin/Xorg"
+[ -f "$R/Programs/OpenSSH/$(readlink $R/Programs/OpenSSH/Current)/lib/ssh/ssh-keysign" ] &&
+   chmod 4711 "$R/Programs/OpenSSH/$(readlink $R/Programs/OpenSSH/Current)/lib/ssh/ssh-keysign" || true
+[ -f $R/Programs/Fuse/3.16.2/bin/fusermount3 ] && chmod 4755 $R/Programs/Fuse/3.16.2/bin/fusermount3
+# 0.13.3: Polkit as it ships: pkexec and its PAM helper setuid root; its rules folder readable by the daemon's
+# group only (polkitd, gid 31; the daemon user "polkit" is made by gobo-make-system)
+PKV=$(readlink $R/Programs/Polkit/Current)
+chmod 4755 "$R/Programs/Polkit/$PKV/bin/pkexec" "$R/Programs/Polkit/$PKV/lib/polkit-1/polkit-agent-helper-1"
+for d in $R/Programs/Polkit/Settings/polkit-1/rules.d $R/Programs/Polkit/$PKV/Resources/Defaults/Settings/polkit-1/rules.d
+do mkdir -p $d && chown 0:31 $d && chmod 750 $d
+done
+dbus_lh="/Programs/DBus/$(readlink $R/Programs/DBus/Current)/lib/dbus-daemon-launch-helper"
+if [ -f "$R$dbus_lh" ]
+then
+   if chroot $R getent group messagebus >/dev/null 2>&1
+   then chroot $R chown root:messagebus "$dbus_lh" && chmod 4750 "$R$dbus_lh"
+   else chmod 4755 "$R$dbus_lh"
+   fi
+fi
+# 0.13.3: system-bus activation (Polkit's polkitd, elogind) needs the launch helper. The old-style
+# /System/Settings/dbus-1/system.conf (included by DBus 1.16's own /usr/share/dbus-1/system.conf) names
+# /System/Index/lib/dbus/dbus-daemon-launch-helper, which does not exist (1.16 installs it as lib/dbus-daemon-launch-helper):
+# every activation failed with "No such file or directory" (nothing used it before Polkit)
+for f in $R/Programs/DBus/Settings/dbus-1/system.conf $R/Programs/DBus/Current/Resources/Defaults/Settings/dbus-1/system.conf
+do
+   [ -f "$f" ] || continue
+   sed -i 's|<servicehelper>/System/Index/lib/dbus/dbus-daemon-launch-helper</servicehelper>|<servicehelper>/System/Index/lib/dbus-daemon-launch-helper</servicehelper>|' "$f"
+   ! grep -q 'lib/dbus/dbus-daemon-launch-helper' "$f" || { echo "could not fix the D-Bus launch helper path in $f"; exit 1; }
+done
 if [ -d $R/Programs/LLVM/9.0.1 ]
 then
    users=$(find $R/Programs -xdev -type f \( -name '*.so*' -o -perm -u+x \) ! -path "$R/Programs/LLVM/*" ! -path "$R/Programs/Mesa/*" -print0 |
@@ -354,6 +517,33 @@ echo "programs naming a graphics library: $n ELF files checked with ldd -r"
 [ -z "$bad" ] || { echo "graphics libraries or their symbols not found:$bad"; exit 1; }
 ! chroot $R ldd /System/Index/bin/glxinfo /System/Index/bin/eglinfo /System/Index/bin/vulkaninfo | grep 'not found' ||
    { echo "glxinfo/eglinfo/vulkaninfo miss a library"; exit 1; }
+# 0.10.9 (P5a) + 0.10.10 (P5b): verify refreshed binaries, dual runtime libs, typelibs, and bluetoothd
+for pair in openssl:OpenSSL sudo:Sudo curl:Curl ssh:OpenSSH sshd:OpenSSH wpa_supplicant:WPA_Supplicant gnutls-cli:GnuTLS wget:Wget git:Git \
+            dnsmasq:Dnsmasq xmllint:LibXML2 sqlite3:SQLite bsdtar:LibArchive dbus-daemon:DBus bluetoothctl:Bluez
+do
+   b=${pair%%:*} prog=${pair#*:}
+   t=$(chroot $R readlink -e /System/Index/bin/$b 2>/dev/null || chroot $R readlink -e /System/Index/sbin/$b 2>/dev/null || true)
+   case "$t" in "/Programs/$prog/$(readlink $R/Programs/$prog/Current)/"*) ;; *) echo "$b is not $prog's new version (-> $t)"; exit 1 ;; esac
+   ! chroot $R ldd "$t" | grep -q 'not found' || { chroot $R ldd "$t"; echo "$b misses a library"; exit 1; }
+done
+chroot $R test -x /usr/lib/bluez/bluetooth/bluetoothd || { echo "missing /usr/lib/bluez/bluetooth/bluetoothd"; exit 1; }
+! chroot $R ldd /usr/lib/bluez/bluetooth/bluetoothd | grep -q 'not found' || { chroot $R ldd /usr/lib/bluez/bluetooth/bluetoothd; exit 1; }
+for so in libssl.so.3 libcrypto.so.3 libssl.so.1.1 libcrypto.so.1.1 libnettle.so.8 libnettle.so.7 libhogweed.so.6 libhogweed.so.5 \
+          libtasn1.so.6 libgnutls.so.30 libwebp.so.7 libfreetype.so.6 libz.so.1 libexpat.so.1 \
+          libpng16.so.16 libjpeg.so.62 libturbojpeg.so.0 libtiff.so.6 libtiff.so.5 libxml2.so.2 libsqlite3.so.0 \
+          libarchive.so.13 libp11-kit.so.0 libpcre2-8.so.0 libdbus-1.so.3 libglib-2.0.so.0 libgobject-2.0.so.0 \
+          libgio-2.0.so.0 libatk-1.0.so.0 libharfbuzz.so.0 libharfbuzz-icu.so.0 libgdk_pixbuf-2.0.so.0 \
+          libgtk-3.so.0 libgdk-3.so.0 libbluetooth.so.3
+do
+   chroot $R test -e "/System/Index/lib/$so" || { echo "missing /System/Index/lib/$so"; exit 1; }
+done
+for tl in Atk-1.0 GdkPixbuf-2.0 Gdk-3.0 GdkX11-3.0 Gtk-3.0 GLib-2.0 Gio-2.0 GObject-2.0
+do
+   chroot $R test -e "/System/Index/lib/girepository-1.0/$tl.typelib" || { echo "missing typelib $tl.typelib"; exit 1; }
+done
+[ "$(stat -c %a "$R/Programs/Sudo/$(readlink $R/Programs/Sudo/Current)/bin/sudo")" = "4755" ] || { echo "sudo is not setuid root (4755)"; exit 1; }
+[ "$(stat -c %a "$R/Programs/Fuse/3.16.2/bin/fusermount3")" = "4755" ] || { echo "fusermount3 is not setuid root (4755)"; exit 1; }
+echo "P5a + P5b stacks verified (OpenSSL 3.5+1.1, Nettle 3.10+3.5, TIFF 4.7+4.1, GLib/GTK3/BlueZ/DBus + typelibs)"
 # 0.10.4 (here, after the index names the new graphics stack: run earlier, fixincludes walked index
 # links into the dropped Mesa 19.3.3/LibDRM 2.4.100 headers and failed): gcc 14.2's include-fixed holds fixincludes copies of 2.30's headers (bits/statx.h, floatn.h ...)
 # that break compiles against 2.38's headers on installed systems (the "-include fix.h" workaround of
@@ -393,6 +583,24 @@ chroot $R ldd /System/Index/bin/vainfo | grep -q 'not found' && { echo "vainfo m
 # index or the boot folder still points at the old kernel
 [ "$(chroot $R readlink -f /System/Index/bin/firefox)" = "/Programs/Firefox/$(readlink $R/Programs/Firefox/Current)/bin/firefox" ] ||
    { echo "firefox is not linked to the new version"; exit 1; }
+# 0.11.6: Enable Firefox CSD tabs-in-titlebar by default (matches AwesomeWM requests_no_titlebar)
+ff_ver=$(readlink "$R/Programs/Firefox/Current")
+mkdir -p "$R/Programs/Firefox/$ff_ver/package/distribution"
+printf '%s\n' \
+   '{' \
+   '  "policies": {' \
+   '    "DisableAppUpdate": true,' \
+   '    "Preferences": {' \
+   '      "browser.tabs.inTitlebar": {' \
+   '        "Value": 1,' \
+   '        "Status": "default"' \
+   '      }' \
+   '    }' \
+   '  }' \
+   '}' > "$R/Programs/Firefox/$ff_ver/package/distribution/policies.json"
+if [ -f "$R/Programs/Firefox/$ff_ver/bin/firefox" ] && ! grep -q MOZ_GTK_TITLEBAR_DECORATION "$R/Programs/Firefox/$ff_ver/bin/firefox"
+then sed -i '2i export MOZ_GTK_TITLEBAR_DECORATION="${MOZ_GTK_TITLEBAR_DECORATION:-client}"' "$R/Programs/Firefox/$ff_ver/bin/firefox"
+fi
 chroot $R test -e /System/Index/share/applications/firefox.desktop || { echo "firefox.desktop not linked"; exit 1; }
 [ -n "$(chroot $R sh -c 'ls /lib/firmware/intel-ucode/ 2>/dev/null | head -n 1')" ] || { echo "Intel microcode not linked into /lib/firmware"; exit 1; }
 stale=$(find $R/System/Index $R/System/Kernel/Boot -maxdepth 3 -lname "*Programs/Linux/*" ! -lname "*Programs/Linux/$KVER/*" ! -lname "*Programs/Linux/Current/*" | head -n 5)
@@ -435,10 +643,35 @@ chroot $R test -e /System/Index/lib/firmware/regulatory.db.p7s || { echo "regula
 # 0.8.2: the hotspot (Settings > Hotspot) needs dnsmasq; Bluetooth uses the stock BlueZ 5.54
 chroot $R sh -c "command -v dnsmasq" > /dev/null || { echo "dnsmasq not linked"; exit 1; }
 chroot $R test -e /System/Index/bin/bluetoothctl || { echo "bluetoothctl missing"; exit 1; }
-# 0.8.5: Bluetooth audio pieces reachable where PulseAudio looks
-chroot $R test -e /usr/lib/pulse-13.0/modules/module-bluez5-device.so || { echo "PulseAudio Bluetooth modules not reachable"; exit 1; }
-chroot $R sh -c "ldd /usr/lib/pulse-13.0/modules/module-bluez5-device.so /usr/lib/pulse-13.0/modules/libbluez5-util.so | grep -q 'not found'" &&
-   { echo "PulseAudio Bluetooth modules: a library is missing"; exit 1; }
+# 0.11.8: the sound stack (PulseAudio 17.0, ALSA 1.2.16) reachable where programs look, old versions gone
+M=/usr/lib/pulseaudio/modules
+for m in module-alsa-card module-udev-detect module-bluez5-device module-bluez5-discover module-bluetooth-discover module-bluetooth-policy
+do chroot $R test -e $M/$m.so || { echo "PulseAudio module $m not reachable in $M"; exit 1; }
+done
+chroot $R sh -c "ldd /System/Index/bin/pulseaudio /System/Index/bin/pactl $M/module-alsa-card.so $M/module-bluez5-device.so $M/libbluez5-util.so | grep -q 'not found'" &&
+   { echo "PulseAudio 17.0: a library is missing"; exit 1; }
+chroot $R /System/Index/bin/pulseaudio --version | grep -q 'pulseaudio 17.0' || { echo "pulseaudio is not 17.0"; exit 1; }
+chroot $R /System/Index/sbin/alsactl --version | grep -q '1.2.16' || { echo "alsactl is not 1.2.16"; exit 1; }
+for pair in libpulse.so.0:PulseAudio libpulse-simple.so.0:PulseAudio libasound.so.2:ALSA-Lib
+do
+   l=${pair%%:*} prog=${pair#*:}
+   t=$(chroot $R readlink -f /usr/lib/$l)
+   case "$t" in "/Programs/$prog/$(readlink $R/Programs/$prog/Current)/"*) ;; *) echo "/usr/lib/$l is not $prog's new version (-> $t)"; exit 1 ;; esac
+done
+chroot $R test -f /usr/share/alsa/alsa.conf -a -f /usr/share/alsa/ucm2/conf.d/sof-hda-dsp/sof-hda-dsp.conf ||
+   { echo "ALSA configuration or the SOF UCM profile not reachable in /usr/share/alsa"; exit 1; }
+chroot $R test -f /usr/lib/udev/rules.d/90-alsa-restore.rules || { echo "alsactl's udev restore rule not linked"; exit 1; }
+left=$(find $R/System/Index -xdev \( -lname '/Programs/PulseAudio/13.0/*' -o -lname '/Programs/ALSA-Lib/1.2.2/*' -o -lname '/Programs/ALSA-UCM-Conf/1.2.2/*' -o -lname '/Programs/ALSA-Utils/1.2.1/*' \) | head -n 3)
+[ -z "$left" ] || { echo "links into the old sound stack left: $left"; exit 1; }
+users=$(find $R/Programs -xdev -type f \( -name '*.so*' -o -perm -u+x \) -print0 | xargs -0 -r grep -l -a 'libpulsecommon-13\.0\.so' 2> /dev/null | head -n 5 || true)
+[ -z "$users" ] || { echo "still linked to PulseAudio 13.0's libpulsecommon: $users"; exit 1; }
+# 0.12.0: advanced network settings (docs/network-plan.md): Unbound, gobo-net, the dhcpcd hook, firewall trust
+chroot $R /System/Index/sbin/unbound -V | grep -q 'Version 1.26.2' || { echo "unbound is not 1.26.2"; exit 1; }
+chroot $R sh -c "ldd /System/Index/sbin/unbound /System/Index/sbin/unbound-host | grep -q 'not found'" && { echo "Unbound: a library is missing"; exit 1; }
+for b in gobo-net gobo-net-enterprise gobo-portal-signin; do chroot $R test -x /System/Index/bin/$b || { echo "$b not linked"; exit 1; }; done
+chroot $R test -f "$DHCPCD_HOOKS/90-gobo-net" || { echo "dhcpcd hook 90-gobo-net missing in $DHCPCD_HOOKS"; exit 1; }
+grep -q 'trusted-networks' $R/Programs/GoboSpin/1.0/bin/gobo-firewall || { echo "gobo-firewall without trusted networks"; exit 1; }
+chroot $R id nobody > /dev/null || { echo "no user nobody (Unbound runs as nobody)"; exit 1; }
 # 0.8.4: Intel SOF firmware reachable where the kernel looks (/lib/firmware/intel/...)
 for f in sof/sof-tgl.ri sof-tplg/sof-hda-generic-2ch.tplg sof-ipc4/tgl/sof-tgl.ri sof-ipc4-tplg sof-ace-tplg
 do chroot $R test -e /lib/firmware/intel/$f || { echo "SOF firmware: /lib/firmware/intel/$f missing"; exit 1; }
@@ -472,16 +705,147 @@ grep -q gobo-command-not-found $R/Programs/Scripts/Current/Functions/CommandNotF
 grep -q gobo-command-not-found $R/Programs/Scripts/Settings/bashrc
 echo "== refreshing the font cache and the icon caches"
 chroot $R fc-cache -f > /dev/null
+# 0.13.3: Arial, Times New Roman and Courier New are Liberation Sans, Serif and Mono (fontconfig's metric aliases)
+for pair in Arial:LiberationSans-Regular "Times New Roman:LiberationSerif-Regular" "Courier New:LiberationMono-Regular"
+do chroot $R fc-match "${pair%%:*}" | grep -q "^${pair#*:}\.ttf" || { chroot $R fc-match "${pair%%:*}"; echo "fc-match ${pair%%:*} is not ${pair#*:}"; exit 1; }
+done
+echo "== rendering rotating LXDM login banners (GoboRefined $VERSION)"
+chroot $R /System/Index/bin/gobo-render-splashes "$VERSION" /Programs/GoboSpin/1.0/share/gobo-lxdm/splashes
+mkdir -p $R/Data/Variable/lib/gobo-lxdm
+ln -sfn /Programs/GoboSpin/Current/share/gobo-lxdm/splashes/00.png $R/Data/Variable/lib/gobo-lxdm/login.png
+ln -sfn /Data/Variable/lib/gobo-lxdm/login.png $R/Programs/LXDM/0.5.3/share/lxdm/themes/Gobo11/login.png
 for t in Papirus Papirus-Dark Papirus-Light hicolor
 do chroot $R gtk-update-icon-cache -q -f /System/Index/share/icons/$t
 done
-echo "== refreshing the MIME database (LibFM adds its types)"
+echo "== refreshing the MIME, GDK-Pixbuf, GTK 3 IM, and GLib schema caches"
+[ -f $R/System/Environment/Cache ] && sed -i '/GDK_PIXBUF_MODULEDIR=.*gtk-3\.0\/3\.0\.0\/loaders/d' $R/System/Environment/Cache
 chroot $R update-mime-database /System/Index/share/mime
+rm -f $R/System/Index/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache $R/System/Index/lib/gtk-3.0/3.0.0/immodules.cache
+chroot $R env -u GDK_PIXBUF_MODULEDIR gdk-pixbuf-query-loaders --update-cache
+chroot $R grep -q 'libpixbufloader-svg\.so' /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache ||
+   { chroot $R env -u GDK_PIXBUF_MODULEDIR gdk-pixbuf-query-loaders | head -n 20; echo "SVG loader missing from gdk-pixbuf loaders.cache!"; exit 1; }
+chroot $R env -u GTK_PATH gtk-query-immodules-3.0 --update-cache
+chroot $R grep -q '/usr/lib/gtk-3.0/3.0.0/immodules' /usr/lib/gtk-3.0/3.0.0/immodules.cache ||
+   { echo "GTK 3 immodules.cache missing /usr/lib/gtk-3.0/3.0.0/immodules!"; exit 1; }
+chroot $R glib-compile-schemas /System/Index/share/glib-2.0/schemas
+chroot $R gio-querymodules /usr/lib/gio/modules
+chroot $R grep -q 'libgvfsdbus\.so' /usr/lib/gio/modules/giomodule.cache ||
+   { echo "GVfs module libgvfsdbus.so missing from /usr/lib/gio/modules/giomodule.cache!"; exit 1; }
 # GoboNet's backend must be setuid root (its upstream "make install" does chmod 4755);
 # the 017.01 package lost the bit, so Wi-Fi from the taskbar fails for normal users.
 chmod 4755 $R/Programs/GoboNet/Current/bin/gobonet_backend
 # udevil mounts USB drives for normal users: setuid root (cp -a keeps it; make sure)
 chmod 4755 $R/Programs/Udevil/Current/bin/udevil
+echo "== release gate (Layer A): GoboLinux contract audit (ldd sweep, no prefix bleed, caches, setuid, tasks)"
+for bin in /System/Index/bin/pcmanfm /System/Index/bin/l3afpad /System/Index/bin/copyq /System/Index/bin/pavucontrol \
+           /System/Index/bin/lxrandr /System/Index/bin/awesome /System/Index/bin/pulseaudio \
+           /Programs/LXDM/0.5.3/lib/lxdm-greeter-gtk.bin /System/Index/bin/dbus-daemon \
+           /usr/lib/bluez/bluetooth/bluetoothd /System/Index/bin/bluetoothctl /System/Index/sbin/wpa_supplicant \
+           /System/Index/bin/sshd /System/Index/bin/sudo /System/Index/bin/bsdtar /System/Index/sbin/dnsmasq \
+           /System/Index/bin/openssl /System/Index/bin/curl /System/Index/bin/wget /System/Index/bin/git \
+           /System/Index/bin/xmllint /System/Index/bin/sqlite3 /System/Index/bin/Xorg /System/Index/bin/python3
+do
+   chroot $R test -x "$bin" || { echo "Layer A: missing binary $bin"; exit 1; }
+   ! chroot $R ldd "$bin" 2>&1 | grep -q 'not found' || { chroot $R ldd "$bin"; echo "Layer A: $bin misses a shared library"; exit 1; }
+done
+# No-prefix-bleed checks on plugin/service hosts (prevents 0.10.10 --prefix=/Programs/... regression)
+chroot $R env -u GDK_PIXBUF_MODULEDIR gdk-pixbuf-query-loaders | grep -q '^# LoaderDir = /usr/lib/gdk-pixbuf-2\.0/2\.10\.0/loaders$' ||
+   { chroot $R env -u GDK_PIXBUF_MODULEDIR gdk-pixbuf-query-loaders | head -n 5; echo "Layer A: GDK-Pixbuf LoaderDir is not /usr/lib/..."; exit 1; }
+chroot $R grep -q '^giomoduledir=/usr/lib/gio/modules$' /usr/lib/pkgconfig/gio-2.0.pc ||
+   { echo "Layer A: gio-2.0.pc giomoduledir is not /usr/lib/gio/modules"; exit 1; }
+chroot $R test -e /usr/lib/gio/modules/libgiognutls.so || { echo "Layer A: missing libgiognutls.so in /usr/lib/gio/modules"; exit 1; }
+chroot $R strings /System/Index/bin/dbus-daemon | grep -q '/usr/share/dbus-1' ||
+   { echo "Layer A: dbus-daemon does not reference /usr/share/dbus-1"; exit 1; }
+for hostbin in /System/Index/bin/dbus-daemon /usr/lib/libgio-2.0.so.0 /usr/lib/libgtk-3.so.0 /usr/lib/libp11-kit.so.0 /usr/lib/bluez/bluetooth/bluetoothd /System/Index/bin/Xorg
+do
+   ! chroot $R strings "$hostbin" | grep -q '/Programs/' || { echo "Layer A: $hostbin hardcoded a /Programs/ path!"; exit 1; }
+done
+# P5c Xorg 21.1 modules & Python 3.13 runtime checks
+for xmod in /usr/lib/xorg/modules/drivers/modesetting_drv.so /usr/lib/xorg/modules/libglamoregl.so \
+            /usr/lib/xorg/modules/input/evdev_drv.so /usr/lib/xorg/modules/input/synaptics_drv.so \
+            /usr/lib/xorg/modules/drivers/fbdev_drv.so /usr/lib/xorg/modules/drivers/vesa_drv.so \
+            /usr/share/X11/xorg.conf.d/70-synaptics.conf
+do
+   chroot $R test -e "$xmod" || { echo "Layer A: missing Xorg module/config $xmod"; exit 1; }
+done
+chroot $R python3 -c 'import ssl, sqlite3, zlib, bz2, lzma, PythonUtils; assert "3.5." in ssl.OPENSSL_VERSION, ssl.OPENSSL_VERSION' ||
+   { echo "Layer A: Python 3.13 runtime check failed"; exit 1; }
+chroot $R test -s /System/Index/share/glib-2.0/schemas/gschemas.compiled ||
+   { echo "Layer A: missing or empty gschemas.compiled"; exit 1; }
+chroot $R test -e /usr/share/dbus-1/system.conf && chroot $R test -e /usr/share/dbus-1/session.conf ||
+   { echo "Layer A: missing DBus system.conf/session.conf in /usr/share/dbus-1"; exit 1; }
+chroot $R test -e /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service && chroot $R test -x /System/Index/bin/gobo-portal-settings ||
+   { echo "Layer A: missing gobo-portal-settings or its D-Bus service file"; exit 1; }
+chroot $R test -x /System/Index/bin/gobo-update-check && chroot $R test -s /Programs/GoboSpin/Current/share/gobo-update/kernel-eol ||
+   { echo "Layer A: missing gobo-update-check or kernel-eol"; exit 1; }
+chroot $R test -x /System/Index/bin/gobo-lane &&
+   chroot $R test -s /Programs/GoboSpin/Current/share/gobo-lanes/firefox-esr/lane.conf &&
+   chroot $R test -s /Programs/GoboSpin/Current/share/gobo-lanes/google-chrome/lane.conf &&
+   chroot $R test -s /Programs/GoboSpin/Current/share/gobo-lanes/google-chrome/signing-key.asc ||
+   { echo "Layer A: missing gobo-lane or built-in lane definitions"; exit 1; }
+chroot $R test -x /System/Index/bin/gobo-lxdm-splash &&
+   chroot $R test -s /Programs/GoboSpin/Current/share/gobo-lxdm/splashes/00.png &&
+   chroot $R test -s /Programs/GoboSpin/Current/share/gobo-lxdm/splashes/11.png &&
+   chroot $R test -s /Programs/LXDM/0.5.3/share/lxdm/themes/Gobo11/login.png ||
+   { echo "Layer A: missing LXDM rotating splash banners"; exit 1; }
+# 0.11.4: Wayland client libs (AppImage compat), minimal GVfs (FTP/FTPS/SFTP), Wi-Fi File Drop + PCManFM sidebar
+for wso in libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libwayland-server.so.0
+do
+   chroot $R test -e "/System/Index/lib/$wso" || { echo "Layer A: missing Wayland library /System/Index/lib/$wso"; exit 1; }
+   ! chroot $R ldd "/System/Index/lib/$wso" 2>&1 | grep -q 'not found' || { chroot $R ldd "/System/Index/lib/$wso"; echo "Layer A: $wso misses a library"; exit 1; }
+done
+for gf in /usr/lib/gio/modules/libgvfsdbus.so /usr/lib/gvfs/gvfsd /usr/lib/gvfs/gvfsd-ftp /usr/lib/gvfs/gvfsd-sftp
+do
+   chroot $R test -e "$gf" || { echo "Layer A: missing GVfs binary/module $gf"; exit 1; }
+   ! chroot $R ldd "$gf" 2>&1 | grep -q 'not found' || { chroot $R ldd "$gf"; echo "Layer A: $gf misses a library"; exit 1; }
+   ! chroot $R strings "$gf" | grep -q '/Programs/' || { echo "Layer A: $gf hardcoded a /Programs/ path!"; exit 1; }
+done
+chroot $R test -f /usr/share/dbus-1/services/org.gtk.vfs.Daemon.service &&
+   chroot $R test -f /usr/share/gvfs/mounts/ftp.mount &&
+   chroot $R test -f /usr/share/gvfs/mounts/sftp.mount ||
+   { echo "Layer A: missing GVfs D-Bus service or FTP/SFTP mount files"; exit 1; }
+chroot $R test -x /System/Index/bin/gobo-drop &&
+   chroot $R test -x /System/Index/bin/gobo-drop-server &&
+   chroot $R test -f /System/Index/share/applications/gobo-drop.desktop &&
+   chroot $R test -x /System/Index/bin/gobo-sleep &&
+   chroot $R strings /Programs/LibFM/1.2.5/lib/libfm-gtk3.so.4 | grep -q 'Wi-Fi File Drop' ||
+   { echo "Layer A: missing gobo-drop, gobo-sleep, or LibFM Wi-Fi File Drop sidebar entry"; exit 1; }
+# 0.11.6: Installed apps + autostart launcher + PCManFM merged HeaderBar + CSD GTK CSS
+chroot $R test -x /System/Index/bin/gobo-autostart-run &&
+   chroot $R test -f /Programs/GoboSpin/Current/share/gobo-settings/pages/installed.lua &&
+   chroot $R test -f /Programs/GoboSpin/Current/share/gobo11/gtk-3.0/gtk.css &&
+   chroot $R strings /Programs/PCManFM/1.2.5/bin/pcmanfm | grep -q 'gobo-pcmanfm-hb' ||
+   { echo "Layer A: missing 0.11.6 installed apps, autostart runner, gtk.css, or PCManFM HeaderBar"; exit 1; }
+# 0.11.7: Chrome/Electron frame move+resize helper, firewall open ports, microphone rule
+# 0.13.6: XInput2 raw-key helper for Print / Win+Shift+S during app menu grabs
+chroot $R test -x /System/Index/bin/gobo-wm-moveresize &&
+   chroot $R test -x /System/Index/bin/gobo-screenshot-keys &&
+   chroot $R python3 -I -c 'import ctypes, ctypes.util; ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11")); ctypes.cdll.LoadLibrary(ctypes.util.find_library("Xi"))' &&
+   grep -q 'open-ports' $R/Programs/GoboSpin/1.0/bin/gobo-firewall &&
+   grep -q 'Dmic' $R/Programs/GoboSpin/Current/share/gobo-settings/sound-profile.lua ||
+   { echo "Layer A: missing 0.11.7/0.13.6 X11 helpers (or python3 ctypes/libX11/libXi), firewall ports, or microphone rule"; exit 1; }
+# Setuid and boot-task checks
+for suid in "$R/Programs/Sudo/$(readlink $R/Programs/Sudo/Current)/bin/sudo" \
+            "$R/Programs/Xorg-Server/$(readlink $R/Programs/Xorg-Server/Current)/bin/Xorg" \
+            "$R/Programs/Fuse/3.16.2/bin/fusermount3"             "$R/Programs/Polkit/$PKV/bin/pkexec" "$R/Programs/Polkit/$PKV/lib/polkit-1/polkit-agent-helper-1" \
+            "$R/Programs/GoboNet/Current/bin/gobonet_backend" \
+            "$R/Programs/Udevil/Current/bin/udevil"
+do
+   [ "$(stat -c %a "$suid")" = "4755" ] || { echo "Layer A: $suid is not 4755 (got $(stat -c %a "$suid"))"; exit 1; }
+done
+dbus_lh_mode=$(stat -c %a "$R/Programs/DBus/$(readlink $R/Programs/DBus/Current)/lib/dbus-daemon-launch-helper")
+case "$dbus_lh_mode" in 4750|4755) ;; *) echo "Layer A: dbus-daemon-launch-helper has bad mode $dbus_lh_mode"; exit 1 ;; esac
+# 0.13.3: the launch helper the system bus is told to use exists (system-bus activation: polkitd)
+chroot $R test -u "$(sed -n 's|.*<servicehelper>\(.*\)</servicehelper>.*|\1|p' $R/Programs/DBus/Settings/dbus-1/system.conf)" ||
+   { echo "Layer A: the D-Bus launch helper named in system.conf is missing"; exit 1; }
+chroot $R test -e /usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service && chroot $R test -e /usr/lib/polkit-1/polkitd &&
+   chroot $R test -e /System/Index/lib/security/pam_elogind.so && chroot $R test -e /usr/lib/dri/iHD_drv_video.so ||
+   { echo "Layer A: Polkit, elogind's PAM module or the iHD driver is not linked into the index"; exit 1; }
+for task in MessageBus Bluetooth OpenSSH
+do
+   chroot $R test -e "/System/Tasks/$task" || { echo "Layer A: missing boot task /System/Tasks/$task"; exit 1; }
+done
+echo "Layer A contract audit passed (24 core binaries ldd OK, zero prefix bleed, Xorg 21.1 + Python 3.13, SVG/IM/GLib caches, setuid & tasks OK)"
 # 0.10.2: its NTFS helper (mount(8) runs /sbin/mount.ntfs for "-t ntfs"): ntfs3, read-only when
 # Windows is hibernated or the volume is dirty (spin/ab/mount.ntfs; also used by boot-disks)
 install -m 755 ab/mount.ntfs $R/Programs/Udevil/Current/sbin/mount.ntfs
@@ -494,6 +858,14 @@ for SUDOERS in $R/Programs/Sudo/Settings/sudoers $R/Programs/Sudo/Current/Resour
 do
    grep -q gobo-wifi-switch $SUDOERS || \
       echo '%users ALL=(root) NOPASSWD: /System/Index/bin/gobo-wifi-switch --session' >> $SUDOERS
+   grep -q 'gobo-settings-helper drop-port' $SUDOERS || \
+      echo '%users ALL=(root) NOPASSWD: /System/Index/bin/gobo-settings-helper drop-port open, /System/Index/bin/gobo-settings-helper drop-port close' >> $SUDOERS
+   grep -q '/System/Index/bin/gobo-sleep' $SUDOERS || \
+      echo '%users ALL=(root) NOPASSWD: /System/Index/bin/gobo-sleep' >> $SUDOERS
+   # 0.13.1 stage 4b: Android (spin/android/gobo-android-root checks every argument); "remove" asks the password
+   grep -q 'gobo-android-helper start' $SUDOERS || \
+      printf '%s\n' '%users,!%simple ALL=(root) NOPASSWD: /System/Index/bin/gobo-android-helper start, /System/Index/bin/gobo-android-helper start *, /System/Index/bin/gobo-android-helper stop, /System/Index/bin/gobo-android-helper status, /System/Index/bin/gobo-android-helper switch, /System/Index/bin/gobo-android-helper space, /System/Index/bin/gobo-android-helper update, /System/Index/bin/gobo-android-helper report, /System/Index/bin/gobo-android-helper move *, /System/Index/bin/gobo-android-helper apps *, /System/Index/bin/gobo-android-helper fdroid install, /System/Index/bin/gobo-android-helper fdroid open, /System/Index/bin/gobo-android-helper pause, /System/Index/bin/gobo-android-helper resume' \
+         '%users,!%simple ALL=(root) /System/Index/bin/gobo-android-helper remove' >> $SUDOERS
    chroot $R visudo -c -f ${SUDOERS#$R} > /dev/null
 done
 [ -x $R/Programs/USB-ModeSwitch/Current/bin/gobo-wifi-switch ] || { echo "gobo-wifi-switch missing"; exit 1; }

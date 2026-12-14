@@ -1,0 +1,6 @@
+{
+  "/dev/video0": {"driver": "uvcvideo", "card": "Integrated Camera: Integrated C", "caps": 69206017, "formats": ["MJPG", "YUYV"], "mjpeg_sizes": ["1280x720", "640x480", "320x240"], "frame": true},
+  "/dev/video1": {"driver": "uvcvideo", "card": "Integrated Camera: Integrated C", "caps": 75497472, "formats": []},
+  "/dev/video2": {"driver": "uvcvideo", "card": "Integrated Camera: Integrated I", "caps": 69206017, "formats": ["GREY"]},
+  "/dev/video3": {"driver": "uvcvideo", "card": "Integrated Camera: Integrated I", "caps": 75497472, "formats": []}
+}

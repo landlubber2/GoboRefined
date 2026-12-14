@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+# gobo-android-camera: which webcams Android can use (GoboRefined Android test kit, stage 3). Root (the helper
+# runs it while preparing the container; "kit report" runs "list").
+#   pick [/dev/videoN ...]   decide for each node, one line each, then a summary line:
+#                              "use /dev/videoN: <why>"  or  "skip /dev/videoN: <why>"
+#                              "camera: /dev/video0 (...)"  or  "camera: none (<reasons>)"
+#                            exit 0 when at least one node is usable, 1 when none
+#   list [/dev/videoN ...]   every node with its driver, card, capabilities and pixel formats (no streaming)
+#   fixture <file.json>      the same decision for described devices (tests: no hardware needed)
+# Default nodes: every /dev/video[0-9]* (that is what Waydroid passes into Android).
+#
+# The rule (android-plan.md 12.7, stage 3 brief 3.3): Android's camera service in Waydroid's vendor image is
+# AOSP's external (USB) camera HAL (android.hardware.camera.provider@2.7-external-service, camera.device@3.4..3.6
+# external-impl). It accepts only V4L2 *capture* nodes that offer MJPEG (or Z16 depth); everything else fails
+# its "init camera characteristics" and is dropped (seen in the VM with vivid's YUYV-only node). So a node is
+# passed into Android only if:
+#   1. it is a video capture node (VIDEO_CAPTURE in its device caps; UVC's metadata nodes are META_CAPTURE),
+#   2. it offers MJPEG,
+#   3. a short probe works: MJPEG at the smallest size >= 320x240 with the HAL's own stream checks (buffer size
+#      at most 2 bytes per pixel, 4 buffers), one frame within 3 s that starts like a JPEG (FF D8). A busy
+#      camera, no frame, or garbage = skipped with the reason.
+# Nothing else is changed on the device; the probe streams for at most 3 s and stops.
+import fcntl
+import json
+import mmap
+import os
+import select
+import struct
+import sys
+
+VIDIOC_QUERYCAP = 0x80685600
+VIDIOC_ENUM_FMT = 0xC0405602
+VIDIOC_ENUM_FRAMESIZES = 0xC02C564A
+VIDIOC_S_FMT = 0xC0D05605
+VIDIOC_REQBUFS = 0xC0145608
+VIDIOC_QUERYBUF = 0xC0585609
+VIDIOC_QBUF = 0xC058560F
+VIDIOC_DQBUF = 0xC0585611
+VIDIOC_STREAMON = 0x40045612
+VIDIOC_STREAMOFF = 0x40045613
+BUF_TYPE_VIDEO_CAPTURE = 1
+MEMORY_MMAP = 1
+CAP_VIDEO_CAPTURE = 0x00000001
+CAP_VIDEO_CAPTURE_MPLANE = 0x00001000
+CAP_META_CAPTURE = 0x00800000
+CAP_STREAMING = 0x04000000
+CAP_DEVICE_CAPS = 0x80000000
+MJPG = 0x47504A4D
+Z16 = 0x2036315A
+
+
+def fourcc(v):
+    return "".join(chr((v >> (8 * i)) & 0xFF) for i in range(4)).strip()
+
+
+def cstr(b):
+    return b.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+def querycap(fd):
+    buf = bytearray(104)
+    fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+    driver, card, bus = cstr(buf[0:16]), cstr(buf[16:48]), cstr(buf[48:80])
+    caps, dcaps = struct.unpack_from("<II", buf, 84)
+    return driver, card, bus, (dcaps if caps & CAP_DEVICE_CAPS else caps)
+
+
+def formats(fd):
+    out, i = [], 0
+    while i < 64:
+        buf = bytearray(64)
+        struct.pack_into("<II", buf, 0, i, BUF_TYPE_VIDEO_CAPTURE)
+        try:
+            fcntl.ioctl(fd, VIDIOC_ENUM_FMT, buf)
+        except OSError:
+            break
+        out.append(struct.unpack_from("<I", buf, 44)[0])
+        i += 1
+    return out
+
+
+def sizes(fd, pixfmt):
+    out, i = [], 0
+    while i < 64:
+        buf = bytearray(44)
+        struct.pack_into("<II", buf, 0, i, pixfmt)
+        try:
+            fcntl.ioctl(fd, VIDIOC_ENUM_FRAMESIZES, buf)
+        except OSError:
+            break
+        typ = struct.unpack_from("<I", buf, 8)[0]
+        if typ == 1:  # discrete
+            out.append(struct.unpack_from("<II", buf, 12))
+        else:  # stepwise / continuous: min and max
+            mw, xw, _, mh, xh, _ = struct.unpack_from("<6I", buf, 12)
+            out += [(max(mw, 320), max(mh, 240)), (xw, xh)]
+            break
+        i += 1
+    return out
+
+
+def grab(fd, w, h):
+    """one MJPEG frame at w x h: (ok, text)"""
+    fmt = bytearray(208)
+    struct.pack_into("<I", fmt, 0, BUF_TYPE_VIDEO_CAPTURE)
+    struct.pack_into("<IIII", fmt, 8, w, h, MJPG, 1)  # field = NONE
+    fcntl.ioctl(fd, VIDIOC_S_FMT, fmt)
+    gw, gh, gf = struct.unpack_from("<III", fmt, 8)
+    sizeimage = struct.unpack_from("<I", fmt, 28)[0]
+    if gf != MJPG:
+        return False, f"the camera did not accept MJPEG (gave {fourcc(gf)})"
+    # the HAL's own checks when Android opens a stream (ExternalCameraDeviceSession::configureV4l2StreamLocked):
+    # buffer size at most 2 bytes per pixel, and 4 buffers (seen in the lab: either fails = "Error configuring
+    # streams", black preview)
+    if sizeimage == 0 or sizeimage > 2 * gw * gh:
+        return False, (f"its MJPEG buffer size ({sizeimage} bytes at {gw}x{gh}) is more than Android's camera service "
+                       f"accepts ({2 * gw * gh})")
+    req = bytearray(20)
+    struct.pack_into("<III", req, 0, 4, BUF_TYPE_VIDEO_CAPTURE, MEMORY_MMAP)
+    fcntl.ioctl(fd, VIDIOC_REQBUFS, req)
+    n = struct.unpack_from("<I", req, 0)[0]
+    maps = []
+    try:
+        if n < 4:
+            return False, f"it gives {n} capture buffers, Android's camera service needs 4"
+        for i in range(n):
+            b = bytearray(88)
+            struct.pack_into("<II", b, 0, i, BUF_TYPE_VIDEO_CAPTURE)
+            struct.pack_into("<I", b, 60, MEMORY_MMAP)
+            fcntl.ioctl(fd, VIDIOC_QUERYBUF, b)
+            off, length = struct.unpack_from("<I", b, 64)[0], struct.unpack_from("<I", b, 72)[0]
+            maps.append(mmap.mmap(fd, length, mmap.MAP_SHARED, mmap.PROT_READ, offset=off))
+            fcntl.ioctl(fd, VIDIOC_QBUF, b)
+        fcntl.ioctl(fd, VIDIOC_STREAMON, struct.pack("<I", BUF_TYPE_VIDEO_CAPTURE))
+        try:
+            for _ in range(3):   # the first frames of some webcams are empty
+                r, _, _ = select.select([fd], [], [], 3.0)
+                if not r:
+                    return False, f"no frame within 3 s (MJPEG {gw}x{gh})"
+                b = bytearray(88)
+                struct.pack_into("<II", b, 0, 0, BUF_TYPE_VIDEO_CAPTURE)
+                struct.pack_into("<I", b, 60, MEMORY_MMAP)
+                fcntl.ioctl(fd, VIDIOC_DQBUF, b)
+                idx, used = struct.unpack_from("<II", b, 0)[0], struct.unpack_from("<I", b, 8)[0]
+                head = maps[idx][0:2] if used >= 2 else b""
+                if used > 100 and head == b"\xff\xd8":
+                    return True, f"MJPEG {gw}x{gh}, a frame of {used} bytes arrived"
+                fcntl.ioctl(fd, VIDIOC_QBUF, b)
+            return False, f"frames arrive but are not JPEG (MJPEG {gw}x{gh}, {used} bytes, starts {bytes(head).hex() or 'empty'})"
+        finally:
+            try:
+                fcntl.ioctl(fd, VIDIOC_STREAMOFF, struct.pack("<I", BUF_TYPE_VIDEO_CAPTURE))
+            except OSError:
+                pass
+    finally:
+        for m in maps:
+            m.close()
+        try:
+            struct.pack_into("<III", req, 0, 0, BUF_TYPE_VIDEO_CAPTURE, MEMORY_MMAP)
+            fcntl.ioctl(fd, VIDIOC_REQBUFS, req)
+        except OSError:
+            pass
+
+
+def describe(dev):
+    """facts about one node (no streaming): dict"""
+    d = {"node": dev}
+    try:
+        fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as e:
+        d["error"] = f"cannot open ({e.strerror})"
+        return d, None
+    try:
+        d["driver"], d["card"], d["bus"], d["caps"] = querycap(fd)
+        d["formats"] = [fourcc(f) for f in formats(fd)]
+        if "MJPG" in d["formats"]:
+            d["mjpeg_sizes"] = ["%dx%d" % s for s in sizes(fd, MJPG)]
+    except OSError as e:
+        d["error"] = f"not a V4L2 device ({e.strerror})"
+    return d, fd
+
+
+def decide(d, probe=None):
+    """(use?, why) from the facts (and a probe function for the frame test)"""
+    if "error" in d:
+        return False, d["error"]
+    caps = d.get("caps", 0)
+    name = f'{d.get("card", "?")} ({d.get("driver", "?")})'
+    if not caps & (CAP_VIDEO_CAPTURE | CAP_VIDEO_CAPTURE_MPLANE):
+        what = "a metadata node" if caps & CAP_META_CAPTURE else "not a video capture node"
+        return False, f"{name}: {what}"
+    if not caps & CAP_STREAMING:
+        return False, f"{name}: cannot stream"
+    fmts = d.get("formats", [])
+    if "MJPG" not in fmts:
+        shown = ", ".join(fmts[:6]) + (f" and {len(fmts) - 6} more" if len(fmts) > 6 else "")
+        return False, f"{name}: offers {shown or 'no formats'}, not MJPEG (Android's camera service needs MJPEG)"
+    if probe is None:
+        return True, f"{name}: MJPEG (not probed)"
+    ok, text = probe()
+    return ok, f"{name}: {text}"
+
+
+def pick(devs, fixture=None):
+    used, reasons = [], []
+    for dev in devs:
+        if fixture is not None:
+            d = dict(fixture[dev])
+            d.setdefault("node", dev)
+            fr = d.pop("frame", None)
+            probe = (lambda fr=fr: (fr is True, "a frame arrived (fixture)" if fr is True else (fr or "no frame (fixture)")))
+            ok, why = decide(d, probe)
+        else:
+            d, fd = describe(dev)
+            try:
+                size = (640, 480)
+                for s in d.get("mjpeg_sizes", []):
+                    w, h = map(int, s.split("x"))
+                    if w >= 320 and h >= 240 and w * h < size[0] * size[1]:
+                        size = (w, h)
+
+                def probe(fd=fd, size=size):
+                    try:
+                        return grab(fd, *size)
+                    except OSError as e:
+                        if e.errno == 16:
+                            return False, "in use by another program (busy)"
+                        return False, f"probe failed: {e.strerror}"
+                ok, why = decide(d, probe)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        print(("use " if ok else "skip ") + dev + ": " + why)
+        (used if ok else reasons).append(dev if ok else f"{os.path.basename(dev)}: {why}")
+        if ok:
+            last_ok = why
+    if used:
+        print(f"camera: {' '.join(used)} ({last_ok})")
+        return 0
+    print("camera: none (" + ("; ".join(reasons) if reasons else "no /dev/video* device") + ")")
+    return 1
+
+
+def nodes(args):
+    if args:
+        for a in args:
+            if not (a.startswith("/dev/video") and a[10:].isdigit()):
+                sys.exit(f"gobo-android-camera: not a /dev/videoN node: {a}")
+        return args
+    return sorted((f"/dev/{n}" for n in os.listdir("/dev") if n.startswith("video") and n[5:].isdigit()),
+                  key=lambda p: int(p[10:]))
+
+
+def main(argv):
+    if len(argv) < 2:
+        print("usage: gobo-android-camera pick|list [/dev/videoN ...] | fixture <file.json>", file=sys.stderr)
+        return 2
+    cmd, rest = argv[1], argv[2:]
+    if cmd == "pick":
+        return pick(nodes(rest))
+    if cmd == "list":
+        devs = nodes(rest)
+        if not devs:
+            print("no /dev/video* device")
+        for dev in devs:
+            d, fd = describe(dev)
+            if fd is not None:
+                os.close(fd)
+            if "error" in d:
+                print(f"{dev}: {d['error']}")
+                continue
+            print(f"{dev}: {d['card']} (driver {d['driver']}, {d['bus']}) caps 0x{d['caps']:08x} formats {' '.join(d['formats']) or 'none'}"
+                  + (f" MJPEG sizes {' '.join(d['mjpeg_sizes'])}" if d.get("mjpeg_sizes") else ""))
+        return 0
+    if cmd == "fixture" and len(rest) == 1:
+        with open(rest[0]) as f:
+            fx = json.load(f)
+        return pick(sorted(fx, key=lambda p: int(p[10:])), fx)
+    print("usage: gobo-android-camera pick|list [/dev/videoN ...] | fixture <file.json>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

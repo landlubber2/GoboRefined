@@ -1,0 +1,643 @@
+#!/bin/bash
+# gobo-android: Android (Waydroid) on its own screen, test kit 3. Run through the kit (sudo ./kit ...).
+#   start [gpu|sw] [--output NAME | --window x,y,w,h | --window NAME] [--images DIR]
+#         [--gralloc gbm|minigbm_gbm_mesa] [--no-modifiers] [--no-camera | --camera]
+#           first start: the Android image (download with progress and sha256 check, or from DIR), then
+#           binderfs, the GOBO_ANDROID firewall chain, the container (Waydroid), and Cage on screen 8 with
+#           Android's full screen; switches there (Ctrl+Alt+F7 = back to the desktop, Ctrl+Alt+F8 = Android).
+#           gpu/sw: graphics on the GPU (Mesa) or in software; default: what gobo-android-gpu says (sw for
+#           nouveau and unknown cards). Screen 8 uses ONE monitor (kit 2.1): --output NAME (eDP-1, DP-3, ...),
+#           else the built-in panel, else the first connected; the others stay dark.
+#           --window: Android as a borderless window inside the desktop instead of screen 8: at x,y with size
+#           w x h, or filling monitor NAME (as xrandr names it; a connected monitor without a picture is turned
+#           on right of the main one).
+#           Flicker hunt (Intel, kit 2.1): --gralloc (Android's graphics allocator, gpu mode; default gbm),
+#           --no-modifiers (Cage and Android without buffer modifiers / Intel CCS compression), --no-camera
+#           (the webcams are not passed into Android).
+#           Kit 3: F-Droid is downloaded (checked) at the first start and installed as soon as Android is ready.
+#           Camera: only webcams Android's camera service can use are passed in (a video capture node with MJPEG
+#           that delivers a frame; "kit status" says which, or why none); --camera passes every /dev/video*
+#           node as Waydroid would (to try), --no-camera none.
+#   stop    Android, the container, the firewall chain, Cage, binderfs; back to screen 7
+#   pause | resume   (0.13.1 stage 4c, Safe FPS) Android frozen (no CPU, memory kept; its screen shows "Android
+#           paused") / going on where it was
+#   before-sleep     (0.13.1 stage 4c, gobo-sleep) Android on screen 8 in front: back to the desktop's screen before
+#           the lock and the sleep; after the unlock its key watcher (gobo-android-keys) brings screen 8 back
+#   session-end USER (0.13.1 stage 4c, LXDM's PostLogout) Android started by USER still runs: stop it
+#   shutdown         (0.13.1 stage 4c, the system's Shutdown script) stop Android if anything of it runs
+#   status  what runs
+#   shell [COMMAND...]   a shell (or one command) inside the running Android, as root (diagnosis)
+#   fdroid install|check   F-Droid: download if not kept yet (checked), install into the running Android
+#   apps list              the apps you installed in Android (package, name, version)
+#   apps install FILE.apk  install an APK file (read as you, the user who ran sudo) into the running Android
+#   apps install PACKAGE   show that app in F-Droid on screen 8 (tap Install there)
+#   apps uninstall PACKAGE remove an app you installed
+# The calling user: SUDO_USER (run through sudo), GOBO_CAGE_USER when root runs it directly (lab tests).
+set -u
+PATH=/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+HERE=$(dirname "$(readlink -f "$0")")
+KIT=$(dirname "$HERE")
+VAR=$KIT/var IMAGES=$KIT/images
+# 0.13.1 stage 4b: the system copy (/Programs/GoboSpin/.../share/gobo-android) keeps Android's data and
+# images on the data partition (etc/layout: /Data/Variable/lib/waydroid), so they survive A/B updates
+[ -f "$KIT/etc/layout" ] && [ ! -L "$KIT/etc/layout" ] && . "$KIT/etc/layout"
+IMAGES_DIR=$IMAGES   # ("IMAGES" is also --images DIR below)
+# how messages name the commands: the kit ("sudo <kit>/kit ...") or the system copy (0.13.1: "gobo-android ...")
+KC="sudo $KIT/kit"
+case "$KIT" in /Programs/*) KC=gobo-android ;; esac
+AH=$HERE/gobo-android-helper
+CH=$HERE/gobo-cage-helper
+IM=$HERE/gobo-android-images
+FD=$HERE/gobo-android-fdroid
+say() { echo "== $*"; }
+die() { echo "gobo-android: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run it through the kit: $KC ${*:-start}"
+user=${SUDO_USER:-${GOBO_CAGE_USER:-}}
+
+# 0.13.1 stage 4c: the key watcher of screen 8 (gobo-android-keys, root): Win+Shift+Tab -> the desktop and its
+# Desktops window; runs only while Android is shown on screen 8 (started and ended here, never at boot)
+PY=/System/Index/bin/python3
+KEYS_PID=/run/gobo-android/keys.pid
+keys_pid() {
+   local pid
+   [ -f $KEYS_PID ] && [ ! -L $KEYS_PID ] || return 1
+   pid=$(head -c 16 $KEYS_PID | tr -cd 0-9)
+   [ -n "$pid" ] && tr '\0' ' ' 2> /dev/null < /proc/$pid/cmdline | grep -qF "$HERE/gobo-android-keys " || return 1
+   echo "$pid"
+}
+keys_stop() {
+   local pid
+   if pid=$(keys_pid); then kill -TERM "$pid" 2> /dev/null; fi
+   rm -f $KEYS_PID
+}
+keys_start() {
+   keys_stop
+   rm -f /run/gobo-android/return-after-lock   # a mark from before (a crash, a power cut) means nothing to a new watcher
+   [ -n "$user" ] && [ "$user" != root ] || return 0
+   [ -d /run/gobo-android ] && [ ! -L /run/gobo-android ] || return 0
+   setsid "$PY" -I "$HERE/gobo-android-keys" "$user" < /dev/null > /dev/null 2>&1 &
+   echo $! > $KEYS_PID
+}
+# 0.13.2: the shared folder ~/Android (gobo-android-share): mounted inside Android as its folder "Linux" once
+# Android has finished starting (share-auto, in the background like F-Droid's first install), then a watcher that
+# passes Linux-side changes on to Android; both end with Android (the mount lives only inside Android's container)
+SHARE_PID=/run/gobo-android/share.pid
+share_pid() {
+   local pid
+   [ -f $SHARE_PID ] && [ ! -L $SHARE_PID ] || return 1
+   pid=$(head -c 16 $SHARE_PID | tr -cd 0-9)
+   [ -n "$pid" ] && tr '\0' ' ' 2> /dev/null < /proc/$pid/cmdline | grep -qF "$HERE/gobo-android-share " || return 1
+   echo "$pid"
+}
+share_stop() {
+   local pid
+   if pid=$(share_pid); then kill -TERM "$pid" 2> /dev/null; fi
+   rm -f $SHARE_PID /run/gobo-android/share.state
+}
+# share_auto (background, after start): wait until Android has finished starting (at most 10 minutes), mount
+# ~/Android in it, then become the watcher. State in /run/gobo-android/share.state
+share_auto() {
+   local i pid st=/run/gobo-android/share.state
+   [ -n "$user" ] && [ "$user" != root ] || exit 1
+   for i in $(seq 1 120)
+   do
+      "$AH" android booted 2> /dev/null && break
+      "$AH" status 2> /dev/null | grep -qx service=no && { echo "not shown (Android was stopped before it was ready)" > $st; exit 1; }
+      sleep 5
+   done
+   pid=$("$AH" container pid) || { echo "not shown (Android is not running)" > $st; exit 1; }
+   if "$PY" -I "$HERE/gobo-android-share" on "$user" "$pid" > /run/gobo-android/share.log 2>&1
+   then echo "shown in Android as Linux ($(date '+%T'))" > $st
+   else echo "NOT shown: $(tail -n 1 /run/gobo-android/share.log | sed 's/^gobo-android-share: //')" > $st; exit 1
+   fi
+   echo $$ > $SHARE_PID
+   exec "$PY" -I "$HERE/gobo-android-share" watch "$user" "$pid" >> /run/gobo-android/share.log 2>&1
+}
+
+# paused (Safe FPS) -> resumed, quietly (before anything that needs Android awake)
+unpause() {
+   "$AH" status 2> /dev/null | grep -qx container=FROZEN || return 0
+   "$CH" note-hide > /dev/null
+   "$AH" container unfreeze > /dev/null
+}
+
+stop_all() {
+   # 0.13.1 stage 4c: the key watcher and a "back to Android after the unlock" mark go first; a paused Android
+   # is resumed (a frozen container can neither be asked for its apps nor stop cleanly)
+   keys_stop
+   share_stop
+   rm -f /run/gobo-android/return-after-lock
+   unpause
+   # kit 3: the list of the user's Android apps, kept for Settings > Installed apps while Android is off
+   "$AH" android booted 2> /dev/null && "$AH" apps list > /dev/null 2>&1
+   # back to the desktop first (while Cage still holds VT 8), then Android, then Cage (see gobo-cage-helper)
+   [ "$(cat /sys/class/tty/tty0/active 2> /dev/null)" = tty8 ] && "$AH" chvt 7
+   "$AH" container stop
+   "$CH" cage-stop
+   "$AH" firewall android off && echo "firewall: GOBO_ANDROID removed"
+   "$AH" binderfs unmount
+   "$CH" seatd-stop
+   [ "$(cat /sys/class/tty/tty0/active 2> /dev/null)" = tty8 ] && "$AH" chvt 7
+   # a short note on screen 8 while Android is not running (Ctrl+Alt+F8 shows it)
+   if [ -c /dev/tty8 ] && ! ls -l /proc/[0-9]*/fd 2> /dev/null | grep -qE '/tty8$'
+   then printf '\033[2J\033[H\n\n   Android is not running.\n\n   Ctrl+Alt+F7 = desktop\n' > /dev/tty8 2> /dev/null
+   fi
+   return 0
+}
+
+# 0.13.1 stage 4b: where Android is shown now: "screen8", "window <monitor>" or "none" (running, not shown)
+PLACE=/run/gobo-android/place
+set_place() {
+   [ -d /run/gobo-android ] && [ ! -L /run/gobo-android ] && [ ! -L $PLACE ] && echo "$1" > $PLACE
+}
+get_place() { local p; p=$(head -n 1 $PLACE 2> /dev/null); case "$p" in screen8|none|"window "*) echo "$p" ;; *) echo none ;; esac; }
+# the graphics mode of the running Android (from its start options)
+run_mode() { sed -n 's/.*graphics=\(gpu\|sw\).*/\1/p' /run/gobo-android/start-options 2> /dev/null | head -n 1; }
+
+# move screen8|none|<monitor>: show the running Android somewhere else (0.13.1 stage 4b, android-plan.md 12.11):
+# Cage is stopped and started again (the Wayland folder stays: Waydroid binds it into the container), then
+# Android's composer and SurfaceFlinger restart (its UI comes back in about 30 s; apps restart; the container,
+# its data and network keep running). "none": no screen (the monitor it was on is gone); "screen8": Cage on
+# virtual terminal 8 (switches there); <monitor>: a window filling that monitor of the desktop.
+move() {
+   local to=$1 mode
+   [ -n "$user" ] && [ "$user" != root ] || die "run it from your own account"
+   "$AH" status 2> /dev/null | grep -q '^service=running' || die "Android is not running"
+   mode=$(run_mode); [ -n "$mode" ] || mode=sw
+   unpause   # 0.13.1 stage 4c: a paused Android is resumed (its picture has to restart)
+   case "$to" in
+      none)
+         keys_stop
+         "$CH" cage-stop keep > /dev/null
+         set_place none; echo "android: not shown (still running; gobo-android switch shows it on screen 8)" ;;
+      screen8)
+         "$CH" cage-stop keep > /dev/null
+         "$CH" seatd-start "$user" > /dev/null || exit 1
+         "$CH" cage-start "$user" "$mode" android output=auto move || exit 1
+         "$AH" android graphics-restart || exit 1
+         keys_start
+         set_place screen8; echo "android: on screen 8 (its picture comes back in about 30 s)" ;;
+      *)
+         [[ "$to" =~ ^[A-Za-z][A-Za-z0-9_-]{0,31}$ ]] || die "move screen8|none|<monitor>"
+         "$CH" x-output "$user" "$to" || exit 1
+         keys_stop
+         "$CH" cage-stop keep > /dev/null
+         "$CH" cage-window-start "$user" "$mode" "$to" move || { set_place none; exit 1; }
+         "$AH" android graphics-restart || exit 1
+         set_place "window $to"; echo "android: on monitor $to (its picture comes back in about 30 s)" ;;
+   esac
+}
+
+# switch: show Android (the Desktops window's Android tile): on screen 8 -> switch there; not shown -> screen 8;
+# a window -> prints "window <monitor>" (the desktop brings that window forward)
+switch() {
+   local p
+   "$AH" status 2> /dev/null | grep -q '^service=running' || die "Android is not running"
+   p=$(get_place)
+   case "$p" in
+      screen8) "$CH" status | grep -q '^cage=running' || { move screen8; return; }
+               "$AH" chvt 8; echo screen8 ;;
+      none)    move screen8 ;;
+      *)       echo "$p" ;;
+   esac
+}
+
+# space: bytes used by Android's images and data (Settings > Android)
+space() {
+   local i=0 d=0
+   [ -d "$IMAGES_DIR" ] && i=$(du -sb "$IMAGES_DIR" 2> /dev/null | cut -f1)
+   [ -d "$VAR" ] && d=$(du -sb --one-file-system "$VAR" 2> /dev/null | cut -f1)
+   echo "images=${i:-0}"; echo "data=${d:-0}"
+}
+
+# remove: Android's images and all its data (Settings > Android > Remove Android, asks first; needs the password)
+remove_android() {
+   local d
+   stop_all > /dev/null 2>&1
+   "$AH" status | grep -q '^service=running' && die "Android is still running"
+   mountpoint -q "$VAR/rootfs-mount" 2> /dev/null && die "$VAR/rootfs-mount is still mounted"
+   for d in "$VAR" "$IMAGES_DIR"
+   do
+      case "$d" in /Data/Variable/lib/waydroid/var|/Data/Variable/lib/waydroid/images|/Data/Lab/android-kit/var|/Data/Lab/android-kit/images) ;;
+         *) die "refusing to remove $d" ;; esac
+      [ -L "$d" ] && die "$d is a link"
+      [ -d "$d" ] && rm -rf --one-file-system "$d"
+   done
+   echo "android: removed (images and data); the next start downloads it again"
+}
+
+# update: the newest Android image from Waydroid's list (downloaded and checked; used at the next start)
+update_android() {
+   local was=
+   # 0.13.2: Settings > Android may be closed during the download: its pipe then has no reader; without this, the
+   # next progress line would end the download (SIGPIPE). Ignored here, so also in gobo-android-images and F-Droid's.
+   trap '' PIPE
+   "$AH" status 2> /dev/null | grep -q '^service=running' && was=1
+   [ -n "$was" ] && { say "stopping Android for the update"; stop_all > /dev/null 2>&1; }
+   "$IM" download || exit 1
+   # 0.13.2: Settings > Android > Download Android uses this too: F-Droid is fetched (and checked) now as well, so
+   # that the first start from the desktop downloads nothing (a failure here only means the start fetches it)
+   if [ ! -f "$VAR/fdroid/installed" ] && ! "$FD" check > /dev/null 2>&1
+   then "$FD" download > /dev/null 2>&1 && echo "F-Droid: downloaded and checked" || echo "F-Droid: not downloaded now (the first start tries again)"
+   fi
+   echo "android: image updated; start Android again to use it"
+}
+
+# pause / resume (0.13.1 stage 4c, Safe FPS, docs/android-plan.md 12.2)
+pause_android() {
+   "$AH" status 2> /dev/null | grep -q '^service=running' || die "Android is not running"
+   "$AH" container freeze || exit 1
+   "$CH" note-show paused > /dev/null || true
+   echo "android: paused (resume: gobo-android resume)"
+}
+resume_android() {
+   "$CH" note-hide > /dev/null
+   "$AH" container unfreeze || exit 1
+}
+
+# before-sleep (0.13.1 stage 4c, gobo-sleep, docs/android-plan.md 12.3): Android in front on screen 8 -> the desktop's
+# screen first (so the lock is what shows on waking); the key watcher brings screen 8 back after the unlock
+before_sleep() {
+   [ "$(cat /sys/class/tty/tty0/active 2> /dev/null)" = tty8 ] || return 0
+   [ "$(get_place)" = screen8 ] && keys_pid > /dev/null || return 0
+   "$CH" status | grep -q '^cage=running' || return 0
+   [ -d /run/gobo-android ] && [ ! -L /run/gobo-android ] && [ ! -L /run/gobo-android/return-after-lock ] &&
+      date +%s > /run/gobo-android/return-after-lock
+   "$CH" to-desktop > /dev/null
+   echo "android: screen 8 was in front: the desktop first; Android again after the unlock"
+}
+
+# anything of Android running (the service, Cage, the key watcher)
+anything_runs() {
+   "$AH" status 2> /dev/null | grep -q '^service=running' && return 0
+   "$CH" status 2> /dev/null | grep -q '^cage=running' && return 0
+   keys_pid > /dev/null
+}
+# session-end USER (LXDM's PostLogout, as root): Android started by USER is stopped with the session
+session_end() {
+   local u=$1 by
+   [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "bad user name"
+   by=$(sed -n 's/.* user=\([a-z_][a-z0-9_-]*\) .*/\1/p' /run/gobo-android/start-options 2> /dev/null | head -n 1)
+   [ "$by" = "$u" ] || return 0
+   anything_runs || return 0
+   stop_all > /dev/null 2>&1; rm -f "$PLACE"
+   echo "android: stopped (the session of $u ended)"
+}
+
+USAGE_START="start [gpu|sw] [--output NAME | --window x,y,w,h | --window NAME] [--images DIR] [--gralloc gbm|minigbm_gbm_mesa] [--no-modifiers] [--no-camera | --camera]"
+# parse_start <args>: sets FORCE WHERE OUTPUT IMAGES GRALLOC NOMOD NOCAM CAMALL (no side effects; "start" and the tests use it)
+parse_start() {
+   FORCE="" WHERE="" OUTPUT="" IMAGES="" GRALLOC="" NOMOD="" NOCAM="" CAMALL=""
+   while [ $# -gt 0 ]
+   do
+      case "$1" in
+         gpu|sw)   [ -z "$FORCE" ] || die "gpu or sw, not both"; FORCE=$1; shift ;;
+         --window) [ $# -ge 2 ] || die "--window needs x,y,w,h or a monitor name"; [ -z "$WHERE" ] || die "--window twice"
+                   WHERE=$2; shift 2
+                   [[ "$WHERE" =~ ^[0-9]{1,5},[0-9]{1,5},[0-9]{2,5},[0-9]{2,5}$ ]] || [[ "$WHERE" =~ ^[A-Za-z][A-Za-z0-9_-]{0,31}$ ]] ||
+                      die "--window x,y,w,h (numbers, e.g. --window 0,0,1280,800) or --window NAME (a monitor as xrandr names it, e.g. --window DP-3)" ;;
+         --output) [ $# -ge 2 ] || die "--output needs a monitor name"; [ -z "$OUTPUT" ] || die "--output twice"
+                   OUTPUT=$2; shift 2
+                   [[ "$OUTPUT" =~ ^[A-Za-z][A-Za-z0-9_-]{0,31}$ ]] || die "--output NAME, e.g. --output eDP-1 (sudo ./kit outputs shows the names)" ;;
+         --images) [ $# -ge 2 ] || die "--images needs a folder"; IMAGES=$2; shift 2 ;;
+         --gralloc) [ $# -ge 2 ] || die "--gralloc needs gbm or minigbm_gbm_mesa"; GRALLOC=$2; shift 2
+                   case "$GRALLOC" in gbm|minigbm_gbm_mesa) ;; *) die "--gralloc gbm or --gralloc minigbm_gbm_mesa" ;; esac ;;
+         --no-modifiers) NOMOD=1; shift ;;
+         --no-camera)    NOCAM=1; shift ;;
+         --camera)       CAMALL=1; shift ;;
+         *) die "unknown: $1 ($USAGE_START)" ;;
+      esac
+   done
+   [ -z "$OUTPUT" ] || [ -z "$WHERE" ] || die "--output is for screen 8; for a window on a monitor use --window NAME"
+   [ -z "$GRALLOC" ] || [ "$FORCE" != sw ] || die "--gralloc is for gpu mode (not with sw)"
+   [ -z "$NOCAM" ] || [ -z "$CAMALL" ] || die "--camera or --no-camera, not both"
+   return 0
+}
+
+start() {
+   local gpu mode node cagemode opts
+   local -a aopts=() copts=()
+   parse_start "$@"
+   [ -n "$user" ] && [ "$user" != root ] || die "run it with sudo from your own account (not as root)"
+   # the monitor first (before anything starts): a clear answer when the name is wrong
+   if [ -n "$OUTPUT" ]
+   then OUTPUT=$("$CH" outputs "$OUTPUT") || exit 1
+   elif [ -n "$WHERE" ] && [[ "$WHERE" =~ ^[A-Za-z] ]]
+   then "$CH" x-output "$user" "$WHERE" || exit 1
+   fi
+   local where=$WHERE images=$IMAGES force=$FORCE
+   # 0.13.1: Android's folders on the data partition (the system copy; the kit brings its own), root's, 0755
+   local d
+   for d in "$VAR" "$IMAGES_DIR" "$VAR/rootfs-mount" "$VAR/misc"
+   do
+      [ -L "$d" ] && die "$d is a link"
+      [ -d "$d" ] || { mkdir -p -m 755 "$d" && chown root:root "$d"; } || die "cannot make $d"
+   done
+   # 1. the image
+   if [ -n "$images" ]
+   then say "Android image from $images"; "$IM" import "$images" || exit 1
+   elif ! "$IM" check > /dev/null
+   then say "Android image: first start, downloading (about 1 GB)"; "$IM" download || exit 1
+   fi
+   "$IM" check || exit 1
+   # 2. graphics
+   gpu=$("$HERE/gobo-android-gpu") || die "no graphics card found"
+   mode=$(echo "$gpu" | sed -n 's/^mode=//p'); node=$(echo "$gpu" | sed -n 's/^render=//p')
+   case "$force:$mode" in
+      gpu:*|:hw) cagemode=gpu ;;
+      *)         cagemode=sw ;;
+   esac
+   [ "$cagemode" = gpu ] && { [[ "$node" =~ ^/dev/dri/renderD[0-9]+$ ]] || die "no render node for gpu mode ($gpu)"; }
+   [ -z "$GRALLOC" ] || [ "$cagemode" = gpu ] || die "--gralloc is for gpu mode, and this start uses sw (add gpu: sudo ./kit start gpu --gralloc $GRALLOC)"
+   say "graphics: $cagemode (detected: $(echo "$gpu" | tr '\n' ' '))"
+   [ -n "$GRALLOC" ] && aopts+=("gralloc=$GRALLOC")
+   [ -n "$NOMOD" ] && { aopts+=(nomod); copts+=(nomod); }
+   # 0.13.1 stage 4b (owner, 2026-12-02: "off for now"): Android gets no camera unless --camera (lab) asks for all
+   if [ -n "$CAMALL" ]; then aopts+=(camera=all); else aopts+=(camera=off); fi
+   opts="graphics=$cagemode${GRALLOC:+ gralloc=$GRALLOC}${NOMOD:+ no-modifiers}${NOCAM:+ no-camera}${CAMALL:+ camera-all} screen=${where:+window $where}"
+   [ -n "$where" ] || opts="${opts}8 output=${OUTPUT:-auto}"
+   # 3. F-Droid (kit 3): at the first start (until it has been installed once) it is downloaded and checked now,
+   # and installed in the background as soon as Android has finished starting. Without it Android still starts.
+   local fd_auto=
+   rm -f /run/gobo-android/fdroid.state /run/gobo-android/fdroid.log
+   if [ ! -f "$VAR/fdroid/installed" ]
+   then
+      if "$FD" check > /dev/null 2>&1; then fd_auto=1
+      else
+         say "F-Droid: first start, downloading the F-Droid app"
+         if "$FD" download; then fd_auto=1
+         else echo "gobo-android: F-Droid is NOT installed (see above). Android starts without it; later: $KC fdroid install" >&2
+         fi
+      fi
+   fi
+   # 4. Android
+   trap 'echo "gobo-android: start failed, undoing"; stop_all > /dev/null 2>&1' EXIT
+   "$AH" binderfs mount || exit 1
+   # what this start used (kit report shows it)
+   [ -d /run/gobo-android ] && [ ! -L /run/gobo-android ] && [ ! -L /run/gobo-android/start-options ] &&
+      echo "$(date '+%F %T') user=$user args: ${START_ARGS:-none}; $opts" > /run/gobo-android/start-options
+   "$AH" firewall android on || exit 1
+   echo "firewall: GOBO_ANDROID loaded"
+   "$AH" init "$IMAGES_DIR" || exit 1
+   if [ "$cagemode" = gpu ]; then "$AH" container start gpu "$node" "${aopts[@]}" || exit 1
+   else "$AH" container start sw "${aopts[@]}" || exit 1
+   fi
+   # 5. the screen
+   if [ -n "$where" ]
+   then "$CH" cage-window-start "$user" "$cagemode" "$where" "${copts[@]}" || { echo "gobo-android: Android's window could not be shown (see above); stopping Android again" >&2; exit 1; }
+   else
+      "$CH" seatd-start "$user" || exit 1
+      "$CH" cage-start "$user" "$cagemode" android "output=${OUTPUT:-auto}" "${copts[@]}" || exit 1
+   fi
+   trap - EXIT
+   # 0.13.1 stage 4c: on screen 8 the key watcher (Win+Shift+Tab = back to the desktop) runs with it
+   [ -n "$where" ] || keys_start
+   # 0.13.1 stage 4b: where Android is shown (gobo-android move / switch, the desktop's Desktops window read it)
+   if [ -n "$where" ]; then set_place "window $where"; else set_place screen8; fi
+   say "Android starts (the first start takes a few minutes; the home screen comes when Android is ready)"
+   grep -q '^camera: ' /run/gobo-android/camera 2> /dev/null && echo "   $(cat /run/gobo-android/camera)"
+   if [ -n "$fd_auto" ]
+   then
+      echo "fdroid: installing" > /run/gobo-android/fdroid.state
+      setsid "$0" fdroid-auto > /run/gobo-android/fdroid.log 2>&1 < /dev/null &
+      echo "   F-Droid is installed as soon as Android is ready ($KC status shows it)"
+   fi
+   # 0.13.2: the shared folder ~/Android (Android's "Linux" folder) as soon as Android is ready
+   share_stop
+   echo "waiting for Android" > /run/gobo-android/share.state
+   setsid "$0" share-auto < /dev/null > /dev/null 2>&1 &
+   echo "   your folder ~/Android is shown in Android as \"Linux\" when Android is ready"
+   [ -n "$where" ] || echo "   Ctrl+Alt+F7 = desktop, Ctrl+Alt+F8 = Android; stop: $KC stop (desktop: Win+Shift+Tab, the Android tile's x)"
+}
+
+# fdroid_install: the kept F-Droid (downloaded and checked first if needed) into the running Android
+fdroid_install() {
+   local f t
+   "$FD" check > /dev/null 2>&1 || "$FD" download || return 1
+   f=$("$FD" path) || { echo "gobo-android: the kept F-Droid fails its check" >&2; return 1; }
+   "$AH" android booted || { echo "gobo-android: Android is not running or has not finished starting ($KC start)" >&2; return 1; }
+   t=$(apk_copy_root < "$f") || return 1
+   "$AH" apps install "$t"; local rc=$?
+   rm -f "$t"
+   [ $rc = 0 ] || return 1
+   "$AH" fdroid allow || return 1
+   date '+%F %T' > "$VAR/fdroid/installed"
+   echo "fdroid: installed (open F-Droid on screen 8; its first start fetches the app list)"
+}
+# fdroid_auto: in the background after "start" (kit 3): wait until Android has finished starting (at most 10
+# minutes; stops early when Android is stopped), then install F-Droid. State in /run/gobo-android/fdroid.state
+fdroid_auto() {
+   local i st=/run/gobo-android/fdroid.state
+   for i in $(seq 1 120)
+   do
+      "$AH" android booted 2> /dev/null && break
+      "$AH" status 2> /dev/null | grep -qx service=no && { echo "fdroid: not installed (Android was stopped before it was ready)" > $st; exit 1; }
+      sleep 5
+   done
+   if fdroid_install; then echo "fdroid: installed $(date '+%T')" > $st
+   else echo "fdroid: NOT installed (see /run/gobo-android/fdroid.log; try: sudo ./kit fdroid install)" > $st; exit 1
+   fi
+}
+# apk_copy_root: stdin -> a new root-owned file /run/gobo-android/apk.XXXXXX (at most 1 GiB, must look like a
+# ZIP/APK); prints its name
+apk_copy_root() {
+   local t
+   [ -d /run/gobo-android ] && [ ! -L /run/gobo-android ] && [ "$(stat -c %u /run/gobo-android)" = 0 ] ||
+      { echo "gobo-android: Android is not running ($KC start)" >&2; return 1; }
+   t=$(mktemp /run/gobo-android/apk.XXXXXX) || return 1
+   head -c 1073741825 > "$t"
+   if [ "$(stat -c %s "$t")" -gt 1073741824 ]; then rm -f "$t"; echo "gobo-android: the file is larger than 1 GB" >&2; return 1; fi
+   if [ "$(head -c 4 "$t" | od -An -tx1 | tr -d ' \n')" != 504b0304 ]; then rm -f "$t"; echo "gobo-android: that is not an APK file" >&2; return 1; fi
+   echo "$t"
+}
+# apps <list|install|uninstall> ...
+apps() {
+   local a t rc
+   case "${1:-}:$#" in
+      list:1)
+         a=$("$AH" apps list) || exit 1
+         if [ -z "$a" ]; then echo "(no apps installed by you)"
+         else { printf 'PACKAGE\tNAME\tVERSION\n'; echo "$a"; } | column -t -s "$(printf '\t')"
+         fi ;;
+      install:2|install:[3-9])
+         a=$2
+         # 0.13.2: an .apk with its expansion files (.obb), or one .xapk
+         case "$a" in *.xapk|*.XAPK) [ $# -eq 2 ] || die "an .xapk is installed alone"; install_xapk "$a"; exit $? ;; esac
+         if [ $# -gt 2 ]; then shift 2; install_with_obb "$a" "$@"; exit $?; fi
+         if [[ "$a" == */* ]] || [[ "$a" == *.apk ]]
+         then
+            # the file is read as the user who ran sudo: only files that user may read can be installed
+            [ -n "$user" ] && [ "$user" != root ] || die "run it with sudo from your own account (not as root)"
+            [ -f "$a" ] || die "no such file: $a"
+            case "$a" in *.apk|*.APK) ;; *) die "not an .apk file: $a" ;; esac
+            "$AH" android booted || die "Android is not running or has not finished starting ($KC start)"
+            t=$(runuser -u "$user" -- cat -- "$a" | apk_copy_root) || die "could not read $a as $user"
+            "$AH" apps install "$t"; rc=$?
+            rm -f "$t"
+            exit $rc
+         fi
+         "$AH" apps open "$a" || exit 1
+         [ "$(cat /sys/class/tty/tty0/active 2> /dev/null)" = tty8 ] || "$AH" chvt 8 2> /dev/null
+         echo "F-Droid shows $a on screen 8: tap Install there (Ctrl+Alt+F7 = back to the desktop)" ;;
+      uninstall:2) "$AH" apps uninstall "$2" ;;
+      *) die "usage: apps list | apps install FILE.apk [FILE.obb...] | apps install FILE.xapk | apps install PACKAGE | apps uninstall PACKAGE" ;;
+   esac
+}
+
+# 0.13.2 (item 3.2): an app with its expansion files. Everything is checked before anything is installed: the
+# package name read from the APK (gobo-apk-info on root's own copy), each .obb's name against it
+# (main|patch.<version>.<package>.obb), free space. Then the APK, then each .obb streamed (read as the user) into
+# Android/obb/<package>/ by gobo-android-share (the target is made only from the checked names). On failure: the
+# .obb files of this run are removed, and the app too if this run installed it new.
+SH=$HERE/gobo-android-share
+AI=$HERE/gobo-apk-info
+obb_space_check() {   # obb_space_check <bytes>
+   local free
+   free=$(df -Pk "$VAR" | awk 'NR == 2 { print $4 }')
+   [ $(( ${free:-0} * 1024 )) -ge $(( $1 + 268435456 )) ] && return 0
+   echo "gobo-android: not enough free space on the data partition: $(( $1 / 1048576 + 256 )) MB needed, $(( ${free:-0} / 1024 )) MB free" >&2
+   return 1
+}
+app_installed() { [ -d "$VAR/user/$user/waydroid/data/data/$1" ]; }   # (only read: whether the app's data folder exists)
+obb_there() { [ -e "$VAR/user/$user/waydroid/data/media/0/Android/obb/$1/$2" ]; }   # (only read)
+# obb_finish <package> <was installed before: 1|""> <ok: 0|1> <names copied...>: undo on failure
+obb_undo() {
+   local pkg=$1 was=$2; shift 2
+   [ $# -eq 0 ] || "$PY" -I "$SH" obb-undo "$VAR" "$user" "$pkg" "$@"
+   [ -n "$was" ] || { "$AH" apps uninstall "$pkg" > /dev/null 2>&1 && echo "removed again: $pkg (nothing half-installed stays)"; }
+}
+install_with_obb() {
+   local apk=$1 o n s total=0 t pkg info was= rc i had
+   local -a names=() files=() sizes=() done_names=()
+   shift
+   [ -n "$user" ] && [ "$user" != root ] || die "run it with sudo from your own account (not as root)"
+   case "$apk" in *.apk|*.APK) ;; *) die "not an .apk file: $apk" ;; esac
+   runuser -u "$user" -- test -f "$apk" || die "no such file (for $user): $apk"
+   "$AH" android booted || die "Android is not running or has not finished starting ($KC start)"
+   t=$(runuser -u "$user" -- cat -- "$apk" | apk_copy_root) || die "could not read $apk as $user"
+   info=$("$PY" -I "$AI" info "$t") || { rm -f "$t"; die "$apk: not a readable Android app"; }
+   pkg=$(echo "$info" | sed -n 's/^package=//p')
+   for o in "$@"
+   do
+      n=$(basename -- "$o")
+      if ! "$PY" -I "$AI" obb-check "$pkg" "$n"
+      then rm -f "$t"; die "$n does not belong to $pkg: a data file of this app is named main.<version>.$pkg.obb or patch.<version>.$pkg.obb (nothing was installed)"
+      fi
+      case " ${names[*]} " in *" $n "*) rm -f "$t"; die "$n is given twice" ;; esac
+      runuser -u "$user" -- test -r "$o" && s=$(runuser -u "$user" -- stat -L -c %s -- "$o" 2> /dev/null) && [[ "$s" =~ ^[0-9]+$ ]] || { rm -f "$t"; die "cannot read $o as $user"; }
+      names+=("$n"); files+=("$o"); sizes+=("$s"); total=$((total + s))
+   done
+   obb_space_check "$total" || { rm -f "$t"; exit 1; }
+   app_installed "$pkg" && was=1
+   echo "installing $pkg with ${#names[@]} data file(s) ($((total / 1048576)) MB)"
+   "$AH" apps install "$t"; rc=$?
+   rm -f "$t"
+   [ $rc = 0 ] || exit $rc
+   for i in "${!names[@]}"
+   do
+      obb_there "$pkg" "${names[$i]}" && had=1 || had=
+      runuser -u "$user" -- cat -- "${files[$i]}" | "$PY" -I "$SH" obb "$VAR" "$user" "$pkg" "${names[$i]}" "${sizes[$i]}"
+      [ "${PIPESTATUS[1]}" = 0 ] || { echo "gobo-android: copying ${names[$i]} failed" >&2; obb_undo "$pkg" "$was" "${done_names[@]}"; exit 1; }
+      [ -n "$had" ] || done_names+=("${names[$i]}")
+   done
+   echo "done: $pkg with ${#names[@]} data file(s) in Android/obb/$pkg"
+}
+install_xapk() {
+   local x=$1 list pkg kind m s total=0 t info was= rc i had
+   local -a apks=() obbs=() obbsizes=() copies=() done_names=()
+   [ -n "$user" ] && [ "$user" != root ] || die "run it with sudo from your own account (not as root)"
+   "$AH" android booted || die "Android is not running or has not finished starting ($KC start)"
+   # read as the user (the .xapk is the user's file); the list is checked line by line
+   list=$(runuser -u "$user" -- "$PY" -I "$AI" xapk-list "$x") || die "$x: not a readable .xapk"
+   pkg=$(echo "$list" | sed -n '1s/^package=//p')
+   [[ "$pkg" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$ ]] || die "$x: no package name"
+   while read -r kind m s
+   do
+      case "$kind" in
+         apk) [[ "$m" =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*\.apk$ ]] && [[ "$s" =~ ^[0-9]+$ ]] || die "$x: odd part $m"; apks+=("$m") ;;
+         obb) [[ "$s" =~ ^[0-9]+$ ]] || die "$x: odd part $m"
+              [ "$(dirname -- "$m")" = "Android/obb/$pkg" ] && "$PY" -I "$AI" obb-check "$pkg" "$(basename -- "$m")" ||
+                 die "$(basename -- "$m") does not belong to $pkg (nothing was installed)"
+              obbs+=("$m"); obbsizes+=("$s"); total=$((total + s)) ;;
+         package=*) ;;
+         *) die "$x: unexpected line" ;;
+      esac
+   done <<< "$list"
+   [ ${#apks[@]} -ge 1 ] && [ ${#apks[@]} -le 40 ] || die "$x: no APK (or too many) inside"
+   obb_space_check "$total" || exit 1
+   for m in "${apks[@]}"
+   do
+      t=$(runuser -u "$user" -- "$PY" -I "$AI" xapk-cat "$x" "$m" | apk_copy_root) || { rm -f "${copies[@]}"; die "could not read $m from $x"; }
+      copies+=("$t")
+   done
+   # the package the APKs really are (root's own copies), not only what manifest.json says
+   for t in "${copies[@]}"
+   do
+      info=$("$PY" -I "$AI" info "$t") || { rm -f "${copies[@]}"; die "$x: a part is not an Android app"; }
+      [ "$(echo "$info" | sed -n 's/^package=//p')" = "$pkg" ] || { rm -f "${copies[@]}"; die "$x: its APKs are not $pkg"; }
+   done
+   app_installed "$pkg" && was=1
+   echo "installing $pkg from $(basename -- "$x"): ${#apks[@]} APK(s), ${#obbs[@]} data file(s) ($((total / 1048576)) MB)"
+   if [ ${#copies[@]} = 1 ]; then "$AH" apps install "${copies[0]}"; else "$AH" apps install-multiple "${copies[@]}"; fi; rc=$?
+   rm -f "${copies[@]}"
+   [ $rc = 0 ] || exit $rc
+   for i in "${!obbs[@]}"
+   do
+      m=${obbs[$i]}
+      obb_there "$pkg" "$(basename -- "$m")" && had=1 || had=
+      runuser -u "$user" -- "$PY" -I "$AI" xapk-cat "$x" "$m" | "$PY" -I "$SH" obb "$VAR" "$user" "$pkg" "$(basename -- "$m")" "${obbsizes[$i]}"
+      [ "${PIPESTATUS[1]}" = 0 ] || { echo "gobo-android: copying $(basename -- "$m") failed" >&2; obb_undo "$pkg" "$was" "${done_names[@]}"; exit 1; }
+      [ -n "$had" ] || done_names+=("$(basename -- "$m")")
+   done
+   echo "done: $pkg${obbs:+ with ${#obbs[@]} data file(s) in Android/obb/$pkg}"
+}
+
+case "${1:-}" in
+   start)  shift; START_ARGS="$*"; start "$@" ;;
+   parse-start) shift; parse_start "$@"; echo "force=$FORCE where=$WHERE output=$OUTPUT images=$IMAGES gralloc=$GRALLOC nomod=$NOMOD nocamera=$NOCAM camera=$CAMALL" ;;
+   stop)   [ $# -eq 1 ] || die "usage: stop"; stop_all; rm -f "$PLACE" ;;
+   pause)  [ $# -eq 1 ] || die "usage: pause"; pause_android ;;
+   resume) [ $# -eq 1 ] || die "usage: resume"; resume_android ;;
+   before-sleep) [ $# -eq 1 ] || die "usage: before-sleep"; before_sleep ;;
+   session-end)  [ $# -eq 2 ] || die "usage: session-end USER"; session_end "$2" ;;
+   shutdown) [ $# -eq 1 ] || die "usage: shutdown"
+             if anything_runs; then stop_all > /dev/null 2>&1; rm -f "$PLACE"; echo "android: stopped"; fi; exit 0 ;;
+   move)   [ $# -eq 2 ] || die "usage: move screen8|none|<monitor>"; move "$2" ;;
+   switch) [ $# -eq 1 ] || die "usage: switch"; switch ;;
+   space)  [ $# -eq 1 ] || die "usage: space"; space ;;
+   remove) [ $# -eq 1 ] || die "usage: remove"; remove_android ;;
+   update) [ $# -eq 1 ] || die "usage: update"; update_android ;;
+   status) "$CH" status
+           # 0.13.2: the helper's status read once (the desktop asks every few seconds while Android starts)
+           ahs=$("$AH" status 2> /dev/null); [ -n "$ahs" ] && printf '%s\n' "$ahs"
+           if printf '%s\n' "$ahs" | grep -q '^service=running'; then run=1; else run=; fi
+           [ -n "$run" ] && echo "place=$(get_place)" || echo "place=off"
+           keys_pid > /dev/null && echo "keys=running" || echo "keys=no"
+           # 0.13.2: has Android finished starting (the desktop's tile says "Launching Android..." until then), the
+           # shared folder ~/Android
+           if [ -n "$run" ]
+           then
+              "$AH" android booted 2> /dev/null && echo "booted=yes" || echo "booted=no"
+              if [ -f /run/gobo-android/share.state ]; then echo "share=$(head -n 1 /run/gobo-android/share.state)"; else echo "share=off"; fi
+           else echo "share=off"
+           fi
+           if [ -f /run/gobo-android/fdroid.state ] && [ -n "$run" ]
+           then echo "fdroid=$(sed 's/^fdroid: //' /run/gobo-android/fdroid.state)"
+           elif [ -f "$VAR/fdroid/installed" ]; then echo "fdroid=installed once ($(cat "$VAR/fdroid/installed"))"
+           else echo "fdroid=not installed yet"
+           fi ;;
+   fdroid) case "${2:-}:$#" in install:2|open:2) unpause ;; esac
+           case "${2:-}:$#" in
+              install:2) fdroid_install || exit 1 ;;
+              open:2)    "$AH" fdroid open || exit 1; switch > /dev/null ;;   # 0.13.1: Settings > Installed apps > Install... > From F-Droid
+              check:2)   "$FD" check ;;
+              *) die "usage: fdroid install|check" ;;
+           esac ;;
+   fdroid-auto) fdroid_auto ;;
+   share-auto)  share_auto ;;
+   apps)   shift; unpause; apps "$@" ;;
+   shell)  shift
+           exec env -i PATH="$KIT/lxc/bin:/System/Index/bin:/System/Index/sbin" HOME=/Users/root LANG=C.UTF-8 TERM="${TERM:-linux}"               PYTHONPATH="$KIT/waydroid/lib/python" LD_LIBRARY_PATH="$KIT/lxc/lib" PYTHONDONTWRITEBYTECODE=1               DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/gobo-android/system_bus_socket               /System/Index/bin/python3 "$KIT/waydroid/lib/waydroid/waydroid.py" shell -- "$@" ;;
+   *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

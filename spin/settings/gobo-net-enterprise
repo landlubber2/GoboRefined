@@ -1,0 +1,106 @@
+#!/bin/bash
+# gobo-net-enterprise — GoboRefined 0.12.0: connect to a "username + password" Wi-Fi network
+# (WPA2/WPA3-Enterprise, 802.1X; eduroam). Runs as the user, from the taskbar's network menu or
+# Settings > Network (docs/network-plan.md).
+#
+#   gobo-net-enterprise ESSID            asks (zenity form): username, password, domain, method
+#   gobo-net-enterprise --stdin ESSID    the same from stdin, one per line (lab tests):
+#                                        username, password, domain, method (peap | ttls-pap | ttls-mschapv2)
+#   gobo-net-enterprise --stdin --write-only ESSID   only write the network file (lab test)
+#
+# It writes the network the way GoboNet stores networks (~/.cache/GoboNet/wifi/<name>-<md5>, mode
+# 600, folder 700), so "gobonet connect" and autoconnect use it like any other saved network.
+# The server's certificate is always checked against the system's certificates AND the domain:
+# without that, a fake hotspot called "eduroam" could collect the password. With MSCHAPv2 only the
+# password's NT hash is stored (wpa_supplicant's "hash:"), not the password itself.
+set -u
+export LC_ALL=C
+CA=/System/Settings/ssl/certs/ca-certificates.crt
+wifi_dir="$HOME/.cache/GoboNet/wifi"
+
+batch=0 write_only=0
+[ "${1:-}" = --stdin ] && { batch=1; shift; }
+[ $batch = 1 ] && [ "${1:-}" = --write-only ] && { write_only=1; shift; }
+[ $# -eq 1 ] || { echo "usage: gobo-net-enterprise [--stdin [--write-only]] ESSID" >&2; exit 2; }
+essid=$1
+[ ${#essid} -ge 1 ] && [ ${#essid} -le 32 ] && [[ "$essid" != *$'\n'* ]] || { echo "gobo-net-enterprise: not a network name" >&2; exit 2; }
+
+say() {   # say TITLE TEXT
+   if [ $batch = 1 ] || [ -z "${DISPLAY:-}" ]; then echo "gobo-net-enterprise: $2" >&2
+   else zenity --no-markup --error --title="$1" --text="$2" 2>/dev/null
+   fi
+}
+
+# GoboNet's file name for a network (its network_config_file: letters and digits, md5 of "ESSID\n")
+file="$(echo "$essid" | tr -Cd '[:alnum:]')-$(echo "$essid" | md5sum | cut -d' ' -f1)"
+
+hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
+valid_domain() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$ ]]; }
+
+if [ ! -e "$wifi_dir/$file" ]
+then
+   if [ $batch = 1 ]
+   then
+      IFS= read -r user; IFS= read -r pass; IFS= read -r domain; IFS= read -r method
+   else
+      form=$(zenity --forms --title="Sign in to $essid" \
+         --text="$essid needs a username and password (for example from your university or work).
+Domain: the server name your institution gives (for eduroam at a university, often its web domain, e.g. ug.edu.pl)." \
+         --add-entry="Username" --add-password="Password" --add-entry="Domain" \
+         --add-combo="Method" --combo-values="PEAP + MSCHAPv2 (most common)|TTLS + PAP|TTLS + MSCHAPv2" \
+         --separator=$'\x1f' 2>/dev/null) || exit 1
+      IFS=$'\x1f' read -r user pass domain method <<< "$form"
+      case "$method" in "TTLS + PAP") method=ttls-pap ;; "TTLS + MSCHAPv2") method=ttls-mschapv2 ;; *) method=peap ;; esac
+   fi
+   domain=${domain#.}; domain=${domain,,}
+   [ -n "$user" ] && [ ${#user} -le 253 ] || { say "Sign in to $essid" "The username is missing."; exit 1; }
+   [ -n "$pass" ] && [ ${#pass} -le 256 ] || { say "Sign in to $essid" "The password is missing."; exit 1; }
+   valid_domain "$domain" || { say "Sign in to $essid" "The domain is needed (for example ug.edu.pl): it checks that the network really belongs to your institution."; exit 1; }
+   case "$method" in
+      peap)          eap=PEAP phase2="auth=MSCHAPV2" ;;
+      ttls-mschapv2) eap=TTLS phase2="auth=MSCHAPV2" ;;
+      ttls-pap)      eap=TTLS phase2="auth=PAP" ;;
+      *) say "Sign in to $essid" "Unknown method: $method"; exit 1 ;;
+   esac
+   if [ "$phase2" = "auth=MSCHAPV2" ]
+   then
+      nt=$(printf '%s' "$pass" | iconv -f UTF-8 -t UTF-16LE 2>/dev/null |
+           openssl dgst -md4 -provider legacy -provider default -r 2>/dev/null | cut -c1-32)
+      [[ "$nt" =~ ^[0-9a-f]{32}$ ]] && pw="hash:$nt" || pw=$(hex "$pass")
+   else
+      pw=$(hex "$pass")
+   fi
+   mkdir -p "$wifi_dir" && chmod 700 "$wifi_dir" || exit 1
+   tmp=$(mktemp "$wifi_dir/.new.XXXXXX") || exit 1
+   chmod 600 "$tmp"
+   {
+      echo "# GoboRefined 0.12.0 (gobo-net-enterprise): $method, server checked against $domain"
+      echo "network={"
+      echo "   ssid=$(hex "$essid")"
+      echo "   scan_ssid=1"
+      echo "   key_mgmt=WPA-EAP WPA-EAP-SHA256"
+      echo "   ieee80211w=1"
+      echo "   eap=$eap"
+      echo "   phase2=\"$phase2\""
+      echo "   identity=$(hex "$user")"
+      echo "   password=$pw"
+      echo "   ca_cert=\"$CA\""
+      echo "   domain_suffix_match=\"$domain\""
+      echo "}"
+   } > "$tmp"
+   mv -f "$tmp" "$wifi_dir/$file" || exit 1
+   new=1
+else
+   new=0
+fi
+
+[ $write_only = 1 ] && exit 0
+if gobonet connect "$essid"
+then exit 0
+fi
+if [ $new = 1 ]
+then
+   rm -f "$wifi_dir/$file"   # asked again next time
+   say "Could not connect to $essid" "Check the username, the password and the domain. If the domain does not match the network's certificate, the connection is refused on purpose."
+fi
+exit 1

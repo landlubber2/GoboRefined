@@ -1,0 +1,86 @@
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -197,7 +197,9 @@
+         raise OSError("Failed to create XDG_RUNTIME_DIR mount point")
+ 
+     wayland_host_socket = os.path.realpath(os.path.join(session["xdg_runtime_dir"], session["wayland_display"]))
+-    wayland_container_socket = os.path.realpath(os.path.join(tools.config.defaults["container_xdg_runtime_dir"], tools.config.defaults["container_wayland_display"]))
++    # GoboRefined: a path inside the container is not resolved on the host (there /run is a link to
++    # /Data/Variable/run, which made the socket's mount point "Data/Variable/run/xdg/wayland-0")
++    wayland_container_socket = os.path.normpath(os.path.join(tools.config.defaults["container_xdg_runtime_dir"], tools.config.defaults["container_wayland_display"]))
+     if not make_entry(wayland_host_socket, wayland_container_socket[1:]):
+         raise OSError("Failed to bind Wayland socket")
+ 
+--- a/data/configs/config_3
++++ b/data/configs/config_3
+@@ -1,6 +1,7 @@
+ lxc.uts.name = waydroid
+ 
+-lxc.apparmor.profile = unconfined
++# GoboRefined: LXC is built without AppArmor (GoboLinux has none) and refuses any lxc.apparmor.* key;
++# "unconfined" is what a system without AppArmor gives anyway
+ lxc.seccomp.profile = /var/lib/waydroid/lxc/waydroid/waydroid.seccomp
+ 
+ lxc.no_new_privs = 1
+--- a/data/configs/config_base
++++ b/data/configs/config_base
+@@ -14,5 +14,5 @@
+ lxc.include = /var/lib/waydroid/lxc/waydroid/config_nodes
+ lxc.include = /var/lib/waydroid/lxc/waydroid/config_session
+ 
+-lxc.hook.post-stop = /dev/null
++# GoboRefined: no "lxc.hook.post-stop = /dev/null" here: our LXC runs it as a script (exit 126 at every stop)
+ 
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -65,7 +65,9 @@
+         except AttributeError:
+             return {}
+ 
+-def set_permissions(args, perm_list=None, mode="777"):
++# GoboRefined: read and write for everyone ("a+rw"), not 777: no execute bit on devices, and folders in
++# the list (/dev/graphics) keep their own x bits
++def set_permissions(args, perm_list=None, mode="a+rw"):
+     def chmod(path, mode):
+         if os.path.exists(path):
+             command = ["chmod", mode, "-R", path]
+--- a/tools/config/__init__.py
++++ b/tools/config/__init__.py
+@@ -42,6 +42,7 @@
+     "mount_overlays": "True",
+     "auto_adb": "False",
+     "container_xdg_runtime_dir": "/run/xdg",
++    "container_wayland_runtime_dir": "/run/xdg-wl",   # GoboRefined: the Wayland socket's bound folder
+     "container_wayland_display": "wayland-0",
+ }
+ defaults["images_path"] = defaults["work"] + "/images"
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -145,7 +145,8 @@
+     add_prop("waydroid.host.gid", "group_id")
+     add_prop("waydroid.host_data_path", "waydroid_data")
+     add_prop("waydroid.background_start", "background_start")
+-    props.append("waydroid.xdg_runtime_dir=" + tools.config.defaults["container_xdg_runtime_dir"])
++    # GoboRefined: the composer finds the Wayland socket in its own bound folder (helpers/lxc.py)
++    props.append("waydroid.xdg_runtime_dir=" + tools.config.defaults["container_wayland_runtime_dir"])
+     props.append("waydroid.pulse_runtime_path=" + tools.config.defaults["container_pulse_runtime_path"])
+     props.append("waydroid.wayland_display=" + tools.config.defaults["container_wayland_display"])
+     if which("waydroid-sensord") is None:
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -200,8 +200,13 @@
+     # GoboRefined: a path inside the container is not resolved on the host (there /run is a link to
+     # /Data/Variable/run, which made the socket's mount point "Data/Variable/run/xdg/wayland-0")
+     wayland_container_socket = os.path.normpath(os.path.join(tools.config.defaults["container_xdg_runtime_dir"], tools.config.defaults["container_wayland_display"]))
+-    if not make_entry(wayland_host_socket, wayland_container_socket[1:]):
+-        raise OSError("Failed to bind Wayland socket")
++    # GoboRefined (0.13.1 stage 4b): the socket's FOLDER, not the socket file, at its own place (the
++    # property waydroid.xdg_runtime_dir points Android's composer there): Android can then be moved to
++    # another compositor (Cage on screen 8 <-> Cage as a window on a monitor) without stopping the
++    # container; a bind mount of the file would keep the first compositor's socket for good
++    wayland_container_dir = os.path.normpath(tools.config.defaults["container_wayland_runtime_dir"])
++    if not make_entry(os.path.dirname(wayland_host_socket), wayland_container_dir[1:], options="rbind,create=dir 0 0"):
++        raise OSError("Failed to bind the Wayland socket's folder")
+ 
+     # Make sure PULSE_RUNTIME_DIR exists
+     pulse_host_socket = os.path.join(session["pulse_runtime_path"], "native")

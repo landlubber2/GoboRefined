@@ -1,0 +1,241 @@
+#!/usr/bin/env lua
+-- GoboRefined 0.10.11: minimal XDG Desktop Portal Settings service
+-- (org.freedesktop.portal.Desktop / org.freedesktop.portal.Settings v2).
+-- Exposes the desktop dark/light preference (~/.config/awesome/mode) so
+-- ONLYOFFICE, Chrome, Firefox, Electron, Qt 6, and GTK 4 apps automatically
+-- follow "Same as system" theme switching, including live SettingChanged signals.
+package.path = "/System/Aliens/LuaRocks/share/lua/5.3/?.lua;/System/Aliens/LuaRocks/share/lua/5.3/?/init.lua;" .. package.path
+package.cpath = "/System/Aliens/LuaRocks/lib/lua/5.3/?.so;" .. package.cpath
+
+local lgi = require("lgi")
+local GLib = lgi.GLib
+local GObject = lgi.GObject
+local Gio = lgi.Gio
+
+local HOME = os.getenv("HOME") or ""
+local MODE_FILE = HOME .. "/.config/awesome/mode"
+
+local INTROSPECTION_XML = [[
+<node>
+  <interface name="org.freedesktop.portal.Settings">
+    <method name="ReadAll">
+      <arg type="as" name="namespaces" direction="in"/>
+      <arg type="a{sa{sv}}" name="value" direction="out"/>
+    </method>
+    <method name="Read">
+      <arg type="s" name="namespace" direction="in"/>
+      <arg type="s" name="key" direction="in"/>
+      <arg type="v" name="value" direction="out"/>
+    </method>
+    <method name="ReadOne">
+      <arg type="s" name="namespace" direction="in"/>
+      <arg type="s" name="key" direction="in"/>
+      <arg type="v" name="value" direction="out"/>
+    </method>
+    <signal name="SettingChanged">
+      <arg type="s" name="namespace"/>
+      <arg type="s" name="key"/>
+      <arg type="v" name="value"/>
+    </signal>
+    <property name="version" type="u" access="read"/>
+  </interface>
+</node>
+]]
+
+local function read_mode()
+   local f = io.open(MODE_FILE, "r")
+   if not f then return "dark" end
+   local s = (f:read("*a") or ""):gsub("%s+", "")
+   f:close()
+   if s == "light" then return "light" end
+   return "dark"
+end
+
+-- Build single-boxed GVariant for a (namespace, key) pair, or nil if unknown.
+local function get_setting(ns, key, mode)
+   mode = mode or read_mode()
+   local is_dark = (mode == "dark")
+   if ns == "org.freedesktop.appearance" then
+      if key == "color-scheme" then
+         -- XDG portal spec: 0 = no preference, 1 = prefer dark, 2 = prefer light
+         return GLib.Variant("u", is_dark and 1 or 2)
+      elseif key == "contrast" then
+         return GLib.Variant("u", 0)
+      end
+   elseif ns == "org.gnome.desktop.interface" then
+      if key == "color-scheme" then
+         return GLib.Variant("s", is_dark and "prefer-dark" or "prefer-light")
+      elseif key == "gtk-theme" then
+         return GLib.Variant("s", is_dark and "Adwaita-dark" or "Adwaita")
+      elseif key == "icon-theme" then
+         return GLib.Variant("s", is_dark and "Papirus-Dark" or "Papirus-Light")
+      end
+   end
+   return nil
+end
+
+local function all_settings(mode)
+   mode = mode or read_mode()
+   return {
+      ["org.freedesktop.appearance"] = {
+         ["color-scheme"] = get_setting("org.freedesktop.appearance", "color-scheme", mode),
+         ["contrast"]     = get_setting("org.freedesktop.appearance", "contrast", mode),
+      },
+      ["org.gnome.desktop.interface"] = {
+         ["color-scheme"] = get_setting("org.gnome.desktop.interface", "color-scheme", mode),
+         ["gtk-theme"]    = get_setting("org.gnome.desktop.interface", "gtk-theme", mode),
+         ["icon-theme"]   = get_setting("org.gnome.desktop.interface", "icon-theme", mode),
+      },
+   }
+end
+
+local function ns_matches(ns, patterns)
+   if not patterns or #patterns == 0 then return true end
+   for _, pat in ipairs(patterns) do
+      if pat == "" or pat == ns then return true end
+      if pat:sub(-2) == ".*" then
+         local prefix = pat:sub(1, -2) -- includes trailing '.'
+         if ns:sub(1, #prefix) == prefix then return true end
+      end
+   end
+   return false
+end
+
+local current_mode = read_mode()
+local active_conn = nil
+
+local function emit_if_changed()
+   local new_mode = read_mode()
+   if new_mode == current_mode then return end
+   current_mode = new_mode
+   if not active_conn then return end
+   local pairs_to_emit = {
+      { "org.freedesktop.appearance",  "color-scheme" },
+      { "org.gnome.desktop.interface", "color-scheme" },
+      { "org.gnome.desktop.interface", "gtk-theme" },
+      { "org.gnome.desktop.interface", "icon-theme" },
+   }
+   for _, p in ipairs(pairs_to_emit) do
+      local v = get_setting(p[1], p[2], current_mode)
+      if v then
+         active_conn:emit_signal(
+            nil,
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "SettingChanged",
+            GLib.Variant("(ssv)", { p[1], p[2], v })
+         )
+      end
+   end
+end
+
+local node_info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+local iface_info = node_info.interfaces[1]
+
+local function on_method_call(conn, sender, obj_path, iface_name, method_name, params, invocation)
+   if method_name == "ReadAll" then
+      local patterns = {}
+      local arr = params[1]
+      if arr then
+         for i = 1, #arr do patterns[i] = arr[i] end
+      end
+      local out = {}
+      for ns, kv in pairs(all_settings()) do
+         if ns_matches(ns, patterns) then
+            out[ns] = kv
+         end
+      end
+      invocation:return_value(GLib.Variant("(a{sa{sv}})", { out }))
+   elseif method_name == "Read" or method_name == "ReadOne" then
+      local ns, key = params[1], params[2]
+      local val = get_setting(ns, key)
+      if not val then
+         invocation:return_dbus_error(
+            "org.freedesktop.portal.Error.NotFound",
+            "Requested setting not found: " .. tostring(ns) .. " " .. tostring(key)
+         )
+         return
+      end
+      -- Per XDG Desktop Portal spec:
+      --   Read    (v1) returns (v) where the inner value is double-wrapped in a variant
+      --   ReadOne (v2) returns (v) with single-wrapped value
+      if method_name == "Read" then
+         invocation:return_value(GLib.Variant("(v)", { GLib.Variant("v", val) }))
+      else
+         invocation:return_value(GLib.Variant("(v)", { val }))
+      end
+   else
+      invocation:return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", "Unknown method: " .. tostring(method_name))
+   end
+end
+
+local function on_get_property(conn, sender, obj_path, iface_name, prop_name)
+   if prop_name == "version" then
+      return GLib.Variant("u", 2)
+   end
+   return nil
+end
+
+local loop = GLib.MainLoop()
+
+local conn, cerr = Gio.bus_get_sync(Gio.BusType.SESSION, nil)
+if not conn then
+   io.stderr:write("gobo-portal-settings: cannot connect to session D-Bus: " .. tostring(cerr) .. "\n")
+   os.exit(1)
+end
+active_conn = conn
+
+local reg_id, rerr = conn:register_object(
+   "/org/freedesktop/portal/desktop",
+   iface_info,
+   GObject.Closure(on_method_call),
+   GObject.Closure(on_get_property),
+   nil
+)
+if not reg_id or reg_id == 0 then
+   io.stderr:write("gobo-portal-settings: register_object failed: " .. tostring(rerr) .. "\n")
+   os.exit(1)
+end
+
+-- RequestName with DBUS_NAME_FLAG_DO_NOT_QUEUE (4): reply 1 = PRIMARY_OWNER, 4 = ALREADY_OWNER
+local res, nerr = conn:call_sync(
+   "org.freedesktop.DBus",
+   "/org/freedesktop/DBus",
+   "org.freedesktop.DBus",
+   "RequestName",
+   GLib.Variant("(su)", { "org.freedesktop.portal.Desktop", 4 }),
+   GLib.VariantType("(u)"),
+   Gio.DBusCallFlags.NONE,
+   5000,
+   nil
+)
+if not res then
+   io.stderr:write("gobo-portal-settings: RequestName failed: " .. tostring(nerr) .. "\n")
+   os.exit(1)
+end
+local rc = res[1]
+if rc ~= 1 and rc ~= 4 then
+   -- Another instance already owns org.freedesktop.portal.Desktop
+   os.exit(0)
+end
+
+-- Quit cleanly if the session bus disconnects
+conn.on_closed = function()
+   loop:quit()
+end
+
+-- Watch ~/.config/awesome/mode for live Dark/Light switches from set-mode.sh
+local mode_gfile = Gio.File.new_for_path(MODE_FILE)
+local monitor = mode_gfile:monitor_file(Gio.FileMonitorFlags.NONE)
+if monitor then
+   monitor.on_changed = function()
+      emit_if_changed()
+   end
+end
+-- Also poll lightly every 2s as fallback in case ~/.config/awesome/ didn't exist at startup
+GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, function()
+   emit_if_changed()
+   return true
+end)
+
+loop:run()

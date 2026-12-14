@@ -27,6 +27,7 @@ done
 # 0.10.7: "Launch in boost mode" for AppImages (offered only on computers with two GPUs)
 cp "$here/file-manager/actions/gobo-boost-run.desktop" "$home/.local/share/file-manager/actions/"
 cp "$here/gtk-3.0/settings.ini" "$home/.config/gtk-3.0/settings.ini"
+cp "$here/gtk-3.0/gtk.css" "$home/.config/gtk-3.0/gtk.css"
 # Terminal: right click pastes (perl extension, loaded via URxvt.perl-ext-common)
 mkdir -p "$home/.urxvt/ext"
 cp "$here/urxvt/gobo-paste" "$home/.urxvt/ext/gobo-paste"
@@ -51,17 +52,23 @@ do
       cp "$here/$conf" "$home/.config/$conf"
    fi
 done
-# 0.10.5: the spin's clipboard command (copied once, above) now leaves files copied in a file
-# manager alone. Existing copies get the new version of that one command, once; the user's other
-# commands and settings stay. Runs after an update before anyone logs in (CopyQ is not running).
+# 0.10.11: upgrade the spin's clipboard command to passive on-close restore (never steals
+# X11 clipboard ownership while the source app is open, fixing Ctrl+V in Chrome/ONLYOFFICE),
+# and disable unused CopyQ GUI plugins (itempinned/itemtags) so runMenuCommandFilters() is
+# not spawned in the background. Runs after an update before anyone logs in.
 cq="$home/.config/copyq/copyq-commands.ini"
 if [ -f "$cq" ] && grep -q 'GoboRefined: take over the clipboard' "$cq"
 then
    GOBO_CQ_NEW=$(sed -n 's/^1\\Command=//p' "$here/copyq/copyq-commands.ini") \
-   awk 'index($0, "GoboRefined: take over the clipboard") && !index($0, "str(clipboard(") &&
+   awk 'index($0, "GoboRefined: take over the clipboard") &&
         match($0, /^[0-9]+\\Command=/) && ENVIRON["GOBO_CQ_NEW"] != "" { print substr($0, 1, RLENGTH) ENVIRON["GOBO_CQ_NEW"]; next }
         { print }' "$cq" > "$cq.new" &&
    if cmp -s "$cq" "$cq.new"; then rm -f "$cq.new"; else cat "$cq.new" > "$cq" && rm -f "$cq.new"; fi
+fi
+cqconf="$home/.config/copyq/copyq.conf"
+if [ -f "$cqconf" ] && ! grep -q '^\[Plugins\]' "$cqconf"
+then
+   printf '\n[Plugins]\nitemencrypted\\enabled=false\nitemfakevim\\enabled=false\nitemimage\\enabled=true\nitemnotes\\enabled=false\nitempinned\\enabled=false\nitemsync\\enabled=false\nitemtags\\enabled=false\nitemtext\\enabled=true\n' >> "$cqconf"
 fi
 # Office documents open in ONLYOFFICE (kept if the user already has their own list)
 if [ ! -e "$home/.config/mimeapps.list" ]
@@ -100,12 +107,18 @@ Type=Application
 Name=Trash
 Comment=Restore deleted files, empty the Trash, choose when old items are deleted
 Icon=user-trash
-Exec=gobo-trash
+Exec=gobo-trash-drop %F
 Terminal=false
 TRASH
    chmod 755 "$home/Desktop/Trash.desktop"
    echo "Trash.desktop was put on the desktop by apply.sh (0.6); delete this file to get it again." \
       > "$home/.config/gobo11-trash-icon"
+fi
+# 0.13.3: a drop on the Trash icon moves the items to the Trash (gobo-trash-drop %F; the 0.6 icon's "Exec=gobo-trash"
+# ignored dropped files). Only our own unchanged icon is updated; double click still opens the Trash window.
+t="$home/Desktop/Trash.desktop"
+if [ -f "$t" ] && [ ! -L "$t" ] && grep -qx 'Exec=gobo-trash' "$t" && grep -qx 'Icon=user-trash' "$t" && grep -qx 'Name=Trash' "$t"
+then new=$(sed 's/^Exec=gobo-trash$/Exec=gobo-trash-drop %F/' "$t") && printf '%s\n' "$new" > "$t"   # in place: no temp file on the desktop
 fi
 if [ ! -e "$home/.config/user-dirs.dirs" ]
 then
@@ -186,6 +199,29 @@ then
    fi
    if [ -f "$bm" ] && [ "$(cat "$bm")" = "$(simple_bm)" ]; then rm -f "$bm"; fi
    rm -f "$marker"
+fi
+# Google Chrome's window frame. 0.11.6 switched every profile once to "Use system title bar and
+# borders" (marker chrome-sysframe-v1) because AwesomeWM 4.3 ignored the move/resize requests of
+# Chrome's own frame. 0.11.7 handles those (gobo-wm-moveresize + rc.lua), so a profile that 0.11.6
+# switched gets Chrome's own frame back once (marker chrome-frame-v2): tabs in the top row, no
+# title bar above them. A profile 0.11.6 never touched is left as it is.
+cpref="$home/.config/google-chrome/Default/Preferences"
+if [ -f "$cpref" ] && [ -e "$home/.config/goborefined/chrome-sysframe-v1" ] &&
+   [ ! -e "$home/.config/goborefined/chrome-frame-v2" ] && command -v python3 >/dev/null 2>&1
+then
+   python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    d = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+b = d.setdefault("browser", {})
+if b.get("custom_chrome_frame") is not True:
+    b["custom_chrome_frame"] = True
+    p.write_text(json.dumps(d, separators=(",", ":")), encoding="utf-8")
+' "$cpref" 2>/dev/null || true
+   echo "1" > "$home/.config/goborefined/chrome-frame-v2"
 fi
 # Which spin version's look this home has (share/spin-version next to share/gobo11 on the image).
 if [ -f "$here/../spin-version" ]

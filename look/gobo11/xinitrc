@@ -7,6 +7,9 @@ system_layout() {
 setxkbmap -model pc104 -layout us
 numlockx &
 xsetroot -solid '#0b1630' -cursor_name left_ptr
+# 0.11.6: Let Firefox / Mozilla apps use client-side decorations (tabs + window buttons in one row)
+export MOZ_GTK_TITLEBAR_DECORATION="${MOZ_GTK_TITLEBAR_DECORATION:-client}"
+
 # 0.10.5: an accessibility bus left on the X server by the login screen (root's, not reachable)
 # made programs wait 25 s for it (Electron apps' first window); the session starts its own
 xprop -root -remove AT_SPI_BUS 2> /dev/null
@@ -31,7 +34,12 @@ fi
     update-mime-database /Data/Variable/xdg/mime > /dev/null 2>&1 &
 
 # Launch PulseAudio daemon
-[ -e /bin/pulseaudio ] && /bin/pulseaudio --start
+# (0.11.8: with gobo-udev-dev.so, as the X server has it: PulseAudio's udev monitor hears sound cards
+# plugged in later (USB headsets, docks), which libudev ignores on GoboLinux's /dev link otherwise)
+if [ -e /System/Index/lib/gobo-udev-dev.so ]
+then [ -e /bin/pulseaudio ] && LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD }/System/Index/lib/gobo-udev-dev.so" /bin/pulseaudio --start
+else [ -e /bin/pulseaudio ] && /bin/pulseaudio --start
+fi
 # 0.8.5: a sound card PulseAudio leaves on profile "off" (Intel SOF laptops) is switched on;
 # cards the user set in Settings > Sound are left alone; Bluetooth speakers become the output
 [ -x /System/Index/bin/gobo-sound-profile ] && gobo-sound-profile > /dev/null 2>&1 &
@@ -54,13 +62,25 @@ xset s 600 5
 # pair (confirm the number, type a PIN); trusts paired devices. Waits quietly without an adapter.
 [ -x /System/Index/bin/gobo-bt-agent ] && gobo-bt-agent > /dev/null 2>&1 &
 
+# 0.13.3: Polkit's password window (polkit-gnome): asks for an administrator's password when a program
+# needs administrator rights through Polkit (GParted, AnyDesk ...)
+[ -x /System/Index/lib/polkit-gnome/polkit-gnome-authentication-agent-1 ] &&
+   /System/Index/lib/polkit-gnome/polkit-gnome-authentication-agent-1 > /dev/null 2>&1 &
+
 # Clipboard history: CopyQ keeps the last 20 copies, also after their program has closed
 # (no tray icon; Win+Shift+V lists them). Settings in ~/.config/copyq/.
 [ -x /bin/copyq ] && copyq > /dev/null 2>&1 &
 
+# 0.10.11: XDG Desktop Portal Settings (org.freedesktop.appearance color-scheme) so ONLYOFFICE,
+# browsers, Electron, and Qt 6 apps automatically follow Dark/Light mode switching.
+[ -x /System/Index/bin/gobo-portal-settings ] && gobo-portal-settings > /dev/null 2>&1 &
+
 # 0.10.7: icons for the start menu entries of AppImages installed before 0.10.7 (once per entry;
 # after the desktop has started, it reloads the menu when it changed something)
 [ -x /System/Index/bin/gobo-install-app ] && { sleep 8; gobo-install-app --fix-icons > /dev/null 2>&1; } &
+
+# 0.11.6: User-enabled autostart applications (Settings > Software > Installed apps)
+[ -x /System/Index/bin/gobo-autostart-run ] && gobo-autostart-run > /dev/null 2>&1 &
 
 # Shadows and fades
 [ -x /bin/picom ] && picom -b --config ~/.config/picom.conf

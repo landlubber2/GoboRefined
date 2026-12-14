@@ -162,10 +162,16 @@ redistribution notes are in `docs/third-party.md`.
 
 ### The lab on another computer (or after the drive letter changed)
 
-The whole lab lives in this folder (since 2026-11-23 on an external SSD, `D:\dev`): the VM, its disks and
-snapshots, `dist/`, and the gitignored internal notes. To use it on another Windows computer:
+The whole lab lives in this folder (since 2026-11-23 on an external SSD; it was `D:\dev`, since 2026-11-24
+it is `E:\dev` on the owner's current computer): the VM, its disks and snapshots, `dist/`, and the gitignored
+internal notes. To use it on another Windows computer:
 
 1. Install VirtualBox (7.2 or newer), Git for Windows (for `bash`) and Node.js (for `vm/serve.js`).
+   With winget: `winget.exe install -e --id Oracle.VirtualBox --version 7.2.22`, `Git.Git`, `OpenJS.NodeJS.LTS`.
+   On the owner's Windows LTSC computer type **`winget.exe`**, not `winget`: an empty file
+   `C:\Windows\System32\winget` comes first in PATH, so plain `winget` silently does nothing. A shell opened
+   before Git/Node were installed does not have them in PATH: use full paths
+   (`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files\nodejs\node.exe`) or a new shell.
 2. Plug in and unlock the drive (BitLocker password). Never unplug it while the VM runs.
 3. If VirtualBox already lists `GoboLinux-017.01` from an old place: `VBoxManage unregistervm GoboLinux-017.01`
    (**never** with `--delete`).

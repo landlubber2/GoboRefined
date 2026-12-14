@@ -1,0 +1,25 @@
+#!/bin/sh
+# seatd-task start|stop|status: seatd as a system service, BootUp style (GoboRefined Android, stage 1).
+# NOT enabled anywhere yet (the stage-1 kit starts seatd itself, for one user). For the release: started at
+# boot, socket for the group "seat" (users who may run Cage/Android join it, like "video").
+#   SEATD=/path/to/seatd (default: seatd in PATH); pid file /run/seatd.pid; log /Data/Variable/log/seatd.log
+set -u
+SEATD=${SEATD:-$(command -v seatd)}
+PIDF=/run/seatd.pid
+alive() { [ -f $PIDF ] && p=$(cat $PIDF) && [ -n "$p" ] && [ "$(readlink /proc/$p/exe 2> /dev/null)" = "$(readlink -f "$SEATD")" ]; }
+case "${1:-}" in
+   start)
+      [ "$(id -u)" = 0 ] || { echo "seatd-task: root only" >&2; exit 1; }
+      alive && { echo "seatd runs"; exit 0; }
+      getent group seat > /dev/null || { echo "seatd-task: group 'seat' is missing (groupadd seat)" >&2; exit 1; }
+      [ -x "$SEATD" ] || { echo "seatd-task: seatd not found" >&2; exit 1; }
+      mkdir -p /Data/Variable/log
+      setsid "$SEATD" -g seat -l info >> /Data/Variable/log/seatd.log 2>&1 < /dev/null &
+      echo $! > $PIDF ;;
+   stop)
+      [ "$(id -u)" = 0 ] || { echo "seatd-task: root only" >&2; exit 1; }
+      alive && kill -TERM "$p"; rm -f $PIDF ;;
+   status)
+      if alive; then echo "seatd running (pid $p)"; else echo "seatd not running"; exit 3; fi ;;
+   *) echo "usage: seatd-task start|stop|status" >&2; exit 2 ;;
+esac

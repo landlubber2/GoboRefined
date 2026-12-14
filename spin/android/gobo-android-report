@@ -1,0 +1,99 @@
+#!/bin/bash
+# gobo-android-report: "sudo ./kit report" (kit 2.1). Writes ONE text file for the owner to send:
+# ~/Documents/android-kit-report-<date>.txt (0.13.2: was ~/Desktop; made if missing, else the home folder) of the user who ran sudo (the file belongs to that user), with:
+# kit status, kit gpu, the monitors, the options of the last start, the last 200 lines of the logs (Cage,
+# Android's container, Waydroid, LXC, seatd), the kernel's graphics/binder messages (dmesg, last 120) and
+# xrandr. Kit 3 adds: the webcams (V4L2 nodes, formats) and the camera decision of the last start, Android's
+# camera lines from its log (logcat, while Android runs), F-Droid's install log and the Android app list.
+# 0.13.1 stage 4a: the sound outputs and playing streams (PulseAudio, as the user) and Android's audio log lines.
+# Nothing else: no passwords, keys or files outside these logs.
+set -u
+PATH=/System/Index/bin:/System/Index/sbin:/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+umask 077
+die() { echo "gobo-android-report: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "must run as root (sudo ./kit report)"
+HERE=$(dirname "$(readlink -f "$0")")
+KIT=$(dirname "$HERE")
+VAR=$KIT/var IMAGES=$KIT/images
+# 0.13.1 stage 4b: the system copy (/Programs/GoboSpin/.../share/gobo-android) keeps Android's data and
+# images on the data partition (etc/layout: /Data/Variable/lib/waydroid), so they survive A/B updates
+[ -f "$KIT/etc/layout" ] && [ ! -L "$KIT/etc/layout" ] && . "$KIT/etc/layout"
+user=${SUDO_USER:-${GOBO_CAGE_USER:-}}
+[[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$user" != root ] || die "run it with sudo from your own account (not as root)"
+line=$(getent passwd "$user") || die "no such user: $user"
+uid=$(echo "$line" | cut -d: -f3) home=$(echo "$line" | cut -d: -f6)
+[[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ne 0 ] || die "refusing user $user"
+command -v runuser > /dev/null || die "runuser is missing"
+
+tmp=$(mktemp /run/gobo-android-report.XXXXXX) || die "cannot make a temporary file"
+trap 'rm -f "$tmp"' EXIT
+sect() { echo; echo "===== $*"; }
+logtail() {   # logtail <file> <lines>: a plain file only (never follows a link)
+   if [ -L "$1" ]; then echo "(a link, not read)"
+   elif [ -f "$1" ]; then echo "($(stat -c '%s bytes, changed %y' "$1"))"; tail -n "$2" "$1"
+   else echo "(none)"
+   fi
+}
+# Cage's log lies in the user's own folder: read as the user (a link or hard link there cannot show root's files)
+logtail_user() { runuser -u "$user" -- sh -c '[ -f "$1" ] || { echo "(none)"; exit 0; }; echo "($(stat -c "%s bytes, changed %y" "$1"))"; tail -n "$2" "$1"' log "$1" "$2"; }
+{
+   echo "GoboRefined Android test kit report, $(date '+%F %T %Z')"
+   echo "kit: $KIT ($(head -c 200 "$KIT/VERSION" 2> /dev/null || echo 'no VERSION file'))"
+   echo "system: $(cat /Programs/GoboSpin/Current/share/spin-version 2> /dev/null) kernel $(uname -r)"
+   sect "kit status"; "$HERE/gobo-android" status 2>&1
+   sect "kit gpu"; "$HERE/gobo-cage-helper" gpu 2>&1
+   sect "monitor connectors (kit outputs)"; "$HERE/gobo-cage-helper" outputs 2>&1
+   sect "options of the last start (/run/gobo-android/start-options)"; logtail /run/gobo-android/start-options 5
+   sect "cage.log (last 200 lines)"; logtail_user /run/gobo-cage-test/user/cage.log 200
+   sect "cage.log.1 (the previous 1 MB part of Cage's log, last 50 lines)"; logtail_user /run/gobo-cage-test/user/cage.log.1 50
+   sect "container.log (last 200 lines)"; logtail /run/gobo-android/container.log 200
+   sect "waydroid.log (last 200 lines)"; logtail "$VAR/waydroid/waydroid.log" 200
+   sect "lxc.log (last 200 lines)"; logtail /run/gobo-android/lxc.log 200
+   sect "seatd.log (last 200 lines)"; logtail /run/gobo-cage-test/seatd.log 200
+   sect "graphics settings (waydroid_base.prop)"; [ -f "$VAR/waydroid/waydroid_base.prop" ] &&
+      grep -E '^(ro\.hardware\.|gralloc\.|debug\.)' "$VAR/waydroid/waydroid_base.prop"
+   sect "webcams (gobo-android-camera list) and the camera choice of the last start"
+   /System/Index/bin/python3 -I "$HERE/gobo-android-camera" list 2>&1
+   logtail /run/gobo-android/camera.check 20
+   echo "-- dmesg | grep -iE 'uvc|videodev|v4l' (last 30):"; dmesg 2>&1 | grep -iE 'uvc|videodev|v4l' | tail -n 30
+   sect "Android's camera log (logcat: camera service, camera HAL, graphics allocator; last 150)"
+   if "$HERE/gobo-android-helper" android booted 2> /dev/null
+   then timeout 60 "$HERE/gobo-android" shell logcat -d -b main,system 2> /dev/null |
+           grep -iE 'ExtCam|CamPrvdr|CameraService|Camera3|CameraDevice|Camera2|camera.provider|v4l2|gralloc|mapper|Aperture' | tail -n 150
+   else echo "(Android is not running: start it, open the camera app, then run kit report again)"
+   fi
+   sect "F-Droid (/run/gobo-android/fdroid.log, last 40)"; logtail /run/gobo-android/fdroid.log 40
+   sect "Android apps you installed (last known list)"; logtail "$VAR/android-apps.tsv" 60
+   # 0.13.1 stage 4a: sound (owner: no Android sound while Android was a window). Which output is the
+   # default, every output, and every playing stream with its output (Android's comes from its audio HAL)
+   sect "sound (PulseAudio as $user: default output, outputs, playing streams)"
+   runuser -u "$user" -- sh -c 'pactl info 2>&1 | grep -E "^(Server String|Default Sink|Server Version)"; echo "-- outputs:"; pactl list short sinks 2>&1;
+      echo "-- playing streams (sink-inputs):"; pactl list sink-inputs 2>&1 | grep -E "^Sink Input|^[[:space:]]+(Sink|Mute|Volume|Corked):|application.name|application.process.binary"' 2>&1 | head -n 80
+   sect "Android's sound log (logcat: audio HAL, AudioFlinger; last 40)"
+   if "$HERE/gobo-android-helper" android booted 2> /dev/null
+   then timeout 60 "$HERE/gobo-android" shell logcat -d -b main,system 2> /dev/null | grep -iE 'audio_hw|pulse|AudioFlinger' | tail -n 40
+        echo "-- the sound socket inside Android:"; timeout 30 "$HERE/gobo-android" shell ls -la /run/xdg/pulse/ 2> /dev/null
+   else echo "(Android is not running: start it, play a sound, then run kit report again)"
+   fi
+   sect "dmesg | grep -iE 'i915|drm|gpu|hang|binder' (last 120)"
+   dmesg 2>&1 | grep -iE 'i915|drm|gpu|hang|binder' | tail -n 120
+   sect "xrandr (the desktop's monitors)"
+   found=
+   for pid in $(pgrep -u "$uid" -x awesome 2> /dev/null)
+   do
+      disp=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^DISPLAY=//p' | head -n 1)
+      xauth=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^XAUTHORITY=//p' | head -n 1)
+      [[ "$disp" =~ ^:[0-9]+(\.[0-9]+)?$ ]] || continue
+      [[ "$xauth" =~ ^/[A-Za-z0-9_./-]+$ ]] || xauth=$home/.Xauthority
+      runuser -u "$user" -- env DISPLAY="$disp" XAUTHORITY="$xauth" xrandr 2>&1; found=1; break
+   done
+   [ -n "$found" ] || echo "(no X desktop of $user found)"
+} > "$tmp" 2>&1
+
+# the file is written by the user (never by root into the user's folders)
+out="android-kit-report-$(date '+%Y-%m-%d-%H%M').txt"
+# 0.13.2: into ~/Documents (made if missing; the home folder if that cannot be made), not onto the Desktop
+dest=$(runuser -u "$user" -- sh -c 'd="$2/Documents"; [ -d "$d" ] || mkdir -m 755 "$d" 2> /dev/null || d="$2"; cat > "$d/$1" && echo "$d/$1"' report "$out" "$home" < "$tmp") ||
+   die "could not write the report into $user's Documents folder"
+echo "report: $dest ($(wc -l < "$tmp") lines). Please send this file."

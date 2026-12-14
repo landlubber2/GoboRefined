@@ -186,6 +186,13 @@ then
    sed -i 's|^\(Exec "Starting message bus\.\.\."\)|Exec "Checking the machine ID..."             /System/Index/bin/gobo-settings-helper boot-machine-id\n\1|' "$bootup"
    grep -q 'gobo-settings-helper boot-machine-id' "$bootup" || die "could not add the machine ID step to BootUp"
 fi
+# 0.12.0: resolv.conf back to the network's DNS at every start (Private DNS comes back after the next
+# connection, once gobo-net has checked for a sign-in page), before the firewall and the network start
+if ! grep -q 'gobo-net boot' "$bootup"
+then
+   sed -i 's|^\(Exec "Starting the firewall\.\.\."\)|Exec "Resetting the name server settings..."   /System/Index/bin/gobo-net boot\n\1|' "$bootup"
+   grep -q 'gobo-net boot' "$bootup" || die "could not add the gobo-net step to BootUp"
+fi
 # 0.10.7: at shutdown, BitLocker volumes (mapped read-only by boot-disks) are unmounted and their
 # mappings removed before the other file systems are unmounted
 shutdown="$T/Programs/BootScripts/Settings/BootScripts/Shutdown"
@@ -193,6 +200,36 @@ if [ -f "$shutdown" ] && ! grep -q 'gobo-settings-helper shutdown-disks' "$shutd
 then
    sed -i 's|^\(Exec "Unmounting all other file systems"\)|Exec "Closing BitLocker disks..."            /System/Index/bin/gobo-settings-helper shutdown-disks\n\1|' "$shutdown"
    grep -q 'gobo-settings-helper shutdown-disks' "$shutdown" || die "could not add the BitLocker step to Shutdown"
+fi
+# 0.11.8: the sound cards' mixer (volumes, switches) is saved at shutdown; alsa-utils' udev rule restores
+# each card as it appears at the next start (a card without a saved state gets its UCM boot settings)
+if [ -f "$shutdown" ] && ! grep -q 'alsactl' "$shutdown"
+then
+   sed -i 's|^\(Exec "Unmounting all other file systems"\)|Exec "Saving the sound settings..."           /System/Index/bin/gobo-settings-helper shutdown-sound\n\1|' "$shutdown"
+   grep -q 'gobo-settings-helper shutdown-sound' "$shutdown" || die "could not add the sound step to Shutdown"
+fi
+# 0.13.1 stage 4c: Android (if it runs) is stopped cleanly before every process gets the TERM signal (its container,
+# Cage, seatd, its own D-Bus bus, the key watcher; the session normally stopped it already)
+if [ -f "$shutdown" ] && ! grep -q 'gobo-android shutdown' "$shutdown"
+then
+   sed -i 's|^\(Exec "Sending all processes the TERM signal"\)|Exec "Stopping Android (if it runs)..."      /Programs/GoboSpin/Current/share/gobo-android/bin/gobo-android shutdown\n\1|' "$shutdown"
+   grep -q 'gobo-android shutdown' "$shutdown" || die "could not add the Android step to Shutdown"
+fi
+# 0.13.3: elogind (session tracking for Polkit; its power handling is off in its logind.conf) starts right after the
+# message bus it registers on, and is stopped before every process gets the TERM signal
+if [ -x "$T/Programs/Elogind/Current/lib/elogind/elogind" ] && ! grep -q 'elogind --daemon' "$bootup"
+then
+   sed -i 's|^\(Exec "Starting message bus\.\.\."[[:space:]]*MessageBus Start\)$|\1\nExec "Starting the session tracker (elogind)..." /System/Index/lib/elogind/elogind --daemon|' "$bootup"
+   grep -q 'elogind --daemon' "$bootup" || die "could not add the elogind step to BootUp"
+fi
+if [ -x "$T/Programs/Elogind/Current/lib/elogind/elogind" ] && [ -f "$shutdown" ] && ! grep -q 'killall elogind' "$shutdown"
+then
+   # before the Android step (that one stays right before the TERM signal: vm/android-test.sh checks it)
+   if grep -q '^Exec "Stopping Android (if it runs)\.\.\."' "$shutdown"
+   then sed -i 's|^\(Exec "Stopping Android (if it runs)\.\.\."\)|Exec "Stopping the session tracker (elogind)..." killall elogind\n\1|' "$shutdown"
+   else sed -i 's|^\(Exec "Sending all processes the TERM signal"\)|Exec "Stopping the session tracker (elogind)..." killall elogind\n\1|' "$shutdown"
+   fi
+   grep -q 'killall elogind' "$shutdown" || die "could not add the elogind step to Shutdown"
 fi
 printf 'nameserver 208.67.222.222\nnameserver 208.67.220.220\n' > "$T/System/Settings/resolv.conf"
 cp "$T/System/Settings/resolv.conf" "$T/System/Settings/resolv.conf.tail"
@@ -226,7 +263,7 @@ chmod 644 "$T/System/Settings/os-release" "$T/System/Settings/lsb-release"
 sudoers="$T/Programs/Sudo/Settings/sudoers"
 if [ -f "$sudoers" ] && ! grep -q 'NOPASSWD: /System/Index/bin/shutdown' "$sudoers"
 then
-   echo '%sys ALL=(root) NOPASSWD: /System/Index/bin/shutdown -r now, /System/Index/bin/shutdown -h now' >> "$sudoers"
+   echo '%sys ALL=(root) NOPASSWD: /System/Index/bin/shutdown -r now, /System/Index/bin/shutdown -h now, /System/Index/bin/gobo-sleep' >> "$sudoers"
 fi
 # 0.9.1: sudo starts commands with a clean environment and a fixed PATH (stock 017.01: the caller's
 # whole environment, "!env_reset"); administrators may still keep theirs with "sudo -E" (setenv);
@@ -244,7 +281,22 @@ if [ -f "$sudoers" ] && ! grep -q 'gobo-settings-helper own-password' "$sudoers"
 then
    cat >> "$sudoers" <<'SUDOERS'
 %users ALL=(root) /System/Index/bin/gobo-settings-helper own-password, /System/Index/bin/gobo-settings-helper report
-%users ALL=(root) NOPASSWD: /System/Index/bin/shutdown -r now, /System/Index/bin/shutdown -h now
+%users ALL=(root) NOPASSWD: /System/Index/bin/shutdown -r now, /System/Index/bin/shutdown -h now, /System/Index/bin/gobo-sleep
+SUDOERS
+fi
+# 0.11.4: Wi-Fi File Drop may temporarily open/close fixed TCP port 8090 in gobo-firewall
+# (gobo-settings-helper itself rejects Simple accounts; /Data/Variable/run clears on reboot).
+if [ -f "$sudoers" ] && ! grep -q 'gobo-settings-helper drop-port' "$sudoers"
+then
+   echo '%users ALL=(root) NOPASSWD: /System/Index/bin/gobo-settings-helper drop-port open, /System/Index/bin/gobo-settings-helper drop-port close' >> "$sudoers"
+fi
+# 0.13.1 stage 4b: Android (gobo-android runs gobo-android-helper, which checks every argument, through sudo; not for Simple accounts);
+# "remove" (deletes Android's data) asks the password
+if [ -f "$sudoers" ] && ! grep -q 'gobo-android-helper start' "$sudoers"
+then
+   cat >> "$sudoers" <<'SUDOERS'
+%users,!%simple ALL=(root) NOPASSWD: /System/Index/bin/gobo-android-helper start, /System/Index/bin/gobo-android-helper start *, /System/Index/bin/gobo-android-helper stop, /System/Index/bin/gobo-android-helper status, /System/Index/bin/gobo-android-helper switch, /System/Index/bin/gobo-android-helper space, /System/Index/bin/gobo-android-helper update, /System/Index/bin/gobo-android-helper report, /System/Index/bin/gobo-android-helper move *, /System/Index/bin/gobo-android-helper apps *, /System/Index/bin/gobo-android-helper fdroid install, /System/Index/bin/gobo-android-helper fdroid open, /System/Index/bin/gobo-android-helper pause, /System/Index/bin/gobo-android-helper resume
+%users,!%simple ALL=(root) /System/Index/bin/gobo-android-helper remove
 SUDOERS
 fi
 chroot "$T" visudo -c > /dev/null || die "the sudo configuration is not valid"
@@ -258,6 +310,18 @@ do
    then chroot "$T" groupadd -g "${g#*:}" "${g%%:*}" >> "$LOG" 2>&1 || die "could not create the group ${g%%:*}"
    fi
 done
+
+# 0.13.3: Polkit's daemon user "polkit" (uid 31, group polkitd = 31, both stock ids; 017.01's own "polkitd" line has
+# an empty uid field, so a new name). gobo-update's first start adds it to installed systems (new system user).
+if [ -d "$T/Programs/Polkit" ] && ! grep -q '^polkit:' "$T/System/Settings/passwd"
+then
+   # (0.13.3 build: 017.01's group line is "polkitd:x:31" without the members field: completed first)
+   sed -i 's/^polkitd:x:31$/polkitd:x:31:/' "$T/System/Settings/group"
+   grep -q '^polkitd:x:31:' "$T/System/Settings/group" || die "the group polkitd (31) is missing"
+   ! awk -F: '$3 == "31" { f = 1 } END { exit !f }' "$T/System/Settings/passwd" || die "uid 31 is already used"
+   chroot "$T" useradd -r -u 31 -g 31 -d /var/empty -s /bin/nologin -c "Polkit daemon" polkit >> "$LOG" 2>&1 ||
+      die "could not create the user polkit"
+fi
 
 # 0.10.2: disks per account (gobo-settings-helper: boot-disks, disk-access). 017.01's AddUser
 # put every new account into "disk" (raw read access to every disk, past all file permissions):
@@ -328,6 +392,10 @@ then
    mkdir -p "$acpi_events"
    printf '# GoboRefined 0.8.1: power button\nevent=button[ /]power\naction=/System/Index/bin/gobo-power-button\n' \
       > "$acpi_events/gobo-power-button"
+   printf '# GoboRefined 0.11.5: sleep button\nevent=button[ /]sleep\naction=/System/Index/bin/gobo-sleep\n' \
+      > "$acpi_events/gobo-sleep-button"
+   printf '# GoboRefined 0.11.5: laptop lid close -> suspend to RAM (create /System/Settings/gobo-sleep-lid-off to disable)\nevent=button[ /]lid.*close\naction=/System/Index/bin/gobo-sleep --lid\n' \
+      > "$acpi_events/gobo-lid-sleep"
 fi
 
 # 0.9.4: the file manager's "Open with" list needs mimeinfo.cache (the image has no

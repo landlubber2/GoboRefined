@@ -71,8 +71,9 @@ left=$(find $R/System -xdev -lname "/Programs/Glibc/$GOLDV/*" | head -n 5)
 chroot $R ldd --version | head -n 1 | grep -q " $GV\$" || { chroot $R ldd --version | head -n 1; echo "ldd is not $GV"; exit 1; }
 chroot $R getconf GNU_LIBC_VERSION | grep -qx "glibc $GV" || { echo "getconf does not report glibc $GV"; exit 1; }
 [ "$(chroot $R readlink -f /System/Index/include/stdio.h)" = "/Programs/Glibc/$GV/include/stdio.h" ] || { echo "headers are not $GV's"; exit 1; }
-# logins: libcrypt 2.38 makes the same SHA-512 hash as openssl (as the installer writes them)
-h_new=$(chroot $R python3 -c 'import crypt; print(crypt.crypt("Gobo test 1", "$6$gobosalt1234567"))')
+# logins: libcrypt 2.38 makes the same SHA-512 hash as openssl (as the installer writes them).
+# Uses ctypes against libcrypt.so.1 so this check works on both Python 3.8 and Python 3.13+ (PEP 594 removed stdlib crypt).
+h_new=$(chroot $R python3 -c 'import ctypes; c = ctypes.CDLL("libcrypt.so.1"); c.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]; c.crypt.restype = ctypes.c_char_p; print(c.crypt(b"Gobo test 1", b"$6$gobosalt1234567").decode())')
 h_ref=$(chroot $R openssl passwd -6 -salt gobosalt1234567 'Gobo test 1')
 [ -n "$h_ref" ] && [ "$h_new" = "$h_ref" ] || { echo "libcrypt in the image gives another hash"; exit 1; }
 chroot $R locale -a | grep -qx pl_PL.utf8 && chroot $R locale -a | grep -qx en_US.utf8 || { echo "locales missing"; exit 1; }

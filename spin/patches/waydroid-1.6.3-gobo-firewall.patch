@@ -1,0 +1,21 @@
+--- a/data/scripts/waydroid-net.sh
++++ b/data/scripts/waydroid-net.sh
+@@ -85,6 +85,10 @@
+ 
+ start_iptables() {
+     start_ipv6
++    # GoboRefined: the rules for waydroid0 (DHCP/DNS to this computer, forwarding and masquerade out)
++    # come from GoboRefined's firewall, chain GOBO_ANDROID ("gobo-firewall android on|off"), which the
++    # Android helper loads before the container starts and removes after it stops.
++    if [ -n "${GOBO_ANDROID_FIREWALL:-}" ]; then return 0; fi
+     if [ -n "$LXC_IPV6_ARG" ] && [ "$LXC_IPV6_NAT" = "true" ]; then
+         $IP6TABLES_BIN $use_iptables_lock -t nat -A POSTROUTING -s ${LXC_IPV6_NETWORK} ! -d ${LXC_IPV6_NETWORK} -j MASQUERADE
+     fi
+@@ -210,6 +214,7 @@
+ }
+ 
+ stop_iptables() {
++    if [ -n "${GOBO_ANDROID_FIREWALL:-}" ]; then return 0; fi   # GoboRefined: see start_iptables
+     $IPTABLES_BIN $use_iptables_lock -D INPUT -i ${LXC_BRIDGE} -p udp --dport 67 -j ACCEPT
+     $IPTABLES_BIN $use_iptables_lock -D INPUT -i ${LXC_BRIDGE} -p tcp --dport 67 -j ACCEPT
+     $IPTABLES_BIN $use_iptables_lock -D INPUT -i ${LXC_BRIDGE} -p udp --dport 53 -j ACCEPT

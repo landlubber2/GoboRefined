@@ -24,12 +24,13 @@
   td:first-child { white-space: nowrap; width: 1%; }
   kbd { font: 13px "JetBrains Mono", monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
   code { font: 13px "JetBrains Mono", monospace; }
+  pre { font: 13px/1.5 "JetBrains Mono", monospace; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 6px 0 12px; }
 </style>
 </head>
 <body>
 <main>
 <h1>GoboRefined manual</h1>
-<p class="dim">GoboRefined is an unofficial, modernized spin of GoboLinux 017.01. This page is on your computer and works without internet.</p>
+<p class="dim">GoboRefined is an independent desktop operating system built on the GoboLinux tree. This page is on your computer and works without internet.</p>
 
 <nav>
   <a href="#desktop">The desktop</a>
@@ -42,10 +43,12 @@
 
 <h2 id="desktop">The desktop</h2>
 <ul>
-  <li><b>Start button</b> (the dots on the taskbar, or a short tap on the Win key): search, terminal, Settings, programs by category, Power. Its last entry, <i>Frequently used apps</i>, opens a panel on the left with your pinned items and the programs you start most; it stays until you choose <i>Hide frequently used apps</i>. Right click a program in the menu or the search to <i>Pin to start</i>; in the file manager right click a file or folder   <li><b>Start button</b> (the dots on the taskbar, or a short tap on the Win key): search, terminal, Settings, programs by category, Power.</li>gt; <i>Pin to start</i>; right click a pinned item   <li><b>Start button</b> (the dots on the taskbar, or a short tap on the Win key): search, terminal, Settings, programs by category, Power.</li>gt; <i>Unpin</i>.</li>
+  <li><b>Start button</b> (the dots on the taskbar, or a short tap on the Win key): search, terminal, Settings, programs by category, Power. Its last entry, <i>Frequently used apps</i>, opens a panel on the left with your pinned items and the programs you start most; it stays until you choose <i>Hide frequently used apps</i>. Right click a program in the menu or the search to <i>Pin to start</i>; in the file manager right click a file or folder &gt; <i>Pin to start</i>; right click a pinned item &gt; <i>Unpin</i>.</li>
+  <li><b>Search &amp; All apps</b> (<kbd>Win</kbd>+<kbd>R</kbd>, or right click on the desktop &gt; <i>Search applications...</i>): type to find any installed program, or click <b>List all apps</b> in the bottom-left corner to browse every installed application alphabetically.</li>
   <li><b>Right click on the desktop</b>: search, terminal, <i>New</i> (folder, text document, Word document), window layout, light or dark mode, personalization, displays.</li>
-  <li><b>Power card</b> (Ctrl+Alt+Delete): lock, log out, restart, shut down.</li>
-  <li><b>Settings</b> (start button &gt; Settings): network, Bluetooth, appearance (colours, wallpaper, taskbar position), sound, displays, updates, programs, accounts.</li>
+  <li><b>Power card</b> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Delete</kbd>): lock, sleep (suspend to RAM), log out, restart, shut down. Closing a laptop lid also sleeps automatically (create <code>/System/Settings/gobo-sleep-lid-off</code> to turn lid sleep off).</li>
+  <li><b>Settings</b> (start button &gt; Settings): network, Bluetooth, Wi-Fi hotspot (with QR code), appearance (colours, wallpaper, taskbar position), sound, displays, updates, rolling apps, programs, accounts.</li>
+  <li><b>Wi-Fi File Drop &amp; FTP</b>: in the file manager (PCManFM), click <b>Wi-Fi File Drop</b> in the left sidebar to share a folder over local Wi-Fi or a hotspot using a scannable QR code (no external internet needed). You can also type <code>ftp://host:port/</code>, <code>ftp://user@host:port/</code>, or <code>sftp://user@host/</code> directly into the file manager's address bar.</li>
   <li><b>Disks and USB drives</b>: USB sticks open by themselves (a notice, and a drive icon on the taskbar to remove them safely). The other disks of the computer (for example Windows C: and D:) are in <code>/Mount/Disks</code>; who may open which one: <i>Settings &gt; Accounts &gt; Disks...</i> (an administrator chooses; it applies from that person's next login). A Windows disk opens read-only when Windows was not shut down fully or uses Fast Startup: in Windows choose Shift + Shut down, then start GoboRefined (or plug the drive in) again.</li>
   <li>Files on the desktop are the files in your <code>Desktop</code> folder. The thin strip at the right end of the taskbar shows the desktop.</li>
 </ul>
@@ -54,7 +57,7 @@
 <p class="dim">Win+S shows the full list on screen at any time. <b>Settings &gt; Customization &gt; Hotkeys</b> changes or turns off these keys and adds your own (a key that starts a program or a command); the list below shows the defaults.</p>
 <table>
   <tr><td><kbd>Win</kbd> (tap)</td><td>Start menu</td></tr>
-  <tr><td><kbd>Win</kbd>+<kbd>R</kbd></td><td>Search and start programs</td></tr>
+  <tr><td><kbd>Win</kbd>+<kbd>R</kbd></td><td>Search and start programs (includes <i>List all apps</i>)</td></tr>
   <tr><td><kbd>Win</kbd>+<kbd>Enter</kbd></td><td>Terminal</td></tr>
   <tr><td><kbd>Win</kbd>+<kbd>E</kbd></td><td>File manager</td></tr>
   <tr><td><kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Web browser</td></tr>
@@ -75,13 +78,14 @@
   <tr><td><kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>Restart the desktop (your windows stay open)</td></tr>
   <tr><td><kbd>Win</kbd>+<kbd>S</kbd></td><td>Show all shortcuts</td></tr>
 </table>
-<p class="dim">Simple accounts have no terminal and no desktop-restart keys.</p>
+<p class="dim">Laptop media keys (Volume Up, Volume Down, Mute, Brightness Up/Down) control the active output and display directly. Simple accounts have no terminal and no desktop-restart keys.</p>
 
 <h2 id="apps">Adding programs</h2>
 <ul>
-  <li><b>How to install a program:</b> right click on the file in the file manager and choose <b>Install</b> (or double click it), or use <b>Settings &gt; Software &gt; Install a program from a file...</b>. The same window opens for the three kinds of program files: an <b>AppImage</b> (<code>.AppImage</code>), a <b>GoboLinux package</b> (<code>Name--Version--x86_64.tar.bz2</code>) and an <b>archive holding a ready program</b> (<code>.tar.gz</code>, <code>.zip</code> ... with a program folder inside). It shows the name, version and icon, adds the program to the start menu (and, if you like, pins it to the taskbar) and offers "Open now" at the end. A double click on an AppImage asks "Install, or run it just once?".</li>
+  <li><b>Rolling apps (self-updating browsers &amp; tools):</b> open <b>Settings &gt; Software &gt; Installed apps &gt; Install... &gt; Rolling apps...</b> to update or remove Firefox ESR, install the official Google Chrome lane on demand, or plug in custom vendor-signed rolling lanes. Rolling apps survive system updates and keep the previous version for 1-click Undo.</li>
+  <li><b>How to install a program from a file:</b> right click on the file in the file manager and choose <b>Install</b> (or double click it), or use <b>Settings &gt; Software &gt; Installed apps &gt; Install...</b>: <b>Program from an archive (.tar, .tar.gz, .zip)...</b>, <b>AppImage...</b> or <b>GoboLinux package from a folder or FTP...</b> (the same menu has Android apps and Rolling apps; hold the mouse over an entry for a short explanation). The same window opens for the three kinds of program files: an <b>AppImage</b> (<code>.AppImage</code>), a <b>GoboLinux package</b> (<code>Name--Version--x86_64.tar.bz2</code>) and an <b>archive holding a ready program</b> (<code>.tar.gz</code>, <code>.zip</code> ... with a program folder inside). It shows the name, version and icon, adds the program to the start menu (and, if you like, pins it to the taskbar) and offers "Open now" at the end. A double click on an AppImage asks "Install, or run it just once?".</li>
   <li><b>Where it goes:</b> AppImages and program archives go "Only for me" to your folder <code>~/Applications</code> (no password), or "For everyone on this computer" to <code>/Programs</code> (an administrator's password; if it is not given, the program is installed only for you). GoboLinux packages always go to <code>/Programs</code> for everyone; they are checked first and are not installed if they do not fit this system. Everything stays through system updates.</li>
-  <li><b>How to remove it:</b> <b>Settings &gt; Software</b> lists every installed program, for everyone and only for you, each with <b>Remove</b>. Your own programs are removed without a password; the settings a program made in your home folder are kept.</li>
+  <li><b>How to remove it:</b> <b>Settings &gt; Software &gt; Installed apps</b> lists every installed program, for everyone and only for you (its origin says which), each with a trash-can button to remove it. Your own programs are removed without a password; the settings a program made in your home folder are kept.</li>
   <li><b>Archives:</b> right click on a <code>.zip</code>, <code>.tar.gz</code>, <code>.7z</code> ... file: <b>Extract here</b> or <b>Extract to folder...</b>; right click on files or folders: <b>Compress...</b> (zip, tar.xz or 7z).</li>
   <li>Programs added this way open their files by double click when nothing else was chosen for that kind of file.</li>
   <li>Advanced: GoboLinux's own tools (<code>Compile</code>, <code>InstallPackage</code>) work in a terminal as an administrator. Every program lives in its own folder under <code>/Programs</code>. A text file on this computer has more on this: <code>/Programs/GoboSpin/Current/share/doc/software-install.txt</code>.</li>
@@ -90,7 +94,7 @@
 <h2 id="updates">Updates and going back</h2>
 <ul>
   <li>GoboRefined keeps <b>two versions of the system</b> (A and B). An update becomes the version that is not running and is used from the next restart; files that did not change are shared by both, so the second version takes little space. Your files and settings are kept by every update.</li>
-  <li>Install an update: <b>Settings &gt; Software &gt; Updates &gt; Install update from file...</b>, or in a terminal <code>sudo gobo-update /path/to/GoboRefined-&lt;version&gt;.update</code>, then restart. Only update files signed by the GoboRefined project are accepted.</li>
+  <li>Install a system update: <b>Settings &gt; Software &gt; Updates &gt; Install update from file...</b>, or in a terminal <code>sudo gobo-update /path/to/GoboRefined-&lt;version&gt;.update</code>, then restart. Only update files signed by the GoboRefined project are accepted.</li>
   <li>Go back to the previous version: the same page, or <code>sudo gobo-update --rollback</code>, then restart. If an updated system does not start, the computer goes back to the other copy by itself.</li>
   <li><code>sudo gobo-update --status</code> shows both copies and which one starts next.</li>
 </ul>
@@ -105,10 +109,34 @@
 </table>
 
 <h2 id="help">Help and more</h2>
+
+<p><b>Easiest way to troubleshoot and quickly get features you need</b> (open Terminal with <kbd>Win</kbd>+<kbd>Enter</kbd> and install an AI CLI on demand — none of these are pre-installed):</p>
 <ul>
-  <li>Something does not work: <b>Settings &gt; About &gt; Save system report</b> (or <code>gobo-report</code> in a terminal) writes one text file in your home folder that helps to find the cause.</li>
-  <li>GoboLinux documentation (online): <a href="https://gobolinux.org/documentation.html">gobolinux.org/documentation.html</a> and the <a href="https://gobolinux.org/">GoboLinux home page</a>.</li>
-  <li>Awesome, the window manager behind the desktop: <a href="https://awesomewm.org/apidoc/">awesomewm.org/apidoc</a>.</li>
+  <li><b>Claude Code</b>
+<pre>curl -fsSL https://claude.ai/install.sh | bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' &gt;&gt; ~/.zshrc &amp;&amp; source ~/.zshrc
+claude</pre>
+  </li>
+  <li><b>Gemini CLI</b> (installs Node.js LTS via <code>nvm</code>, then Google's Gemini CLI)
+<pre>curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash
+export NVM_DIR="$HOME/.nvm" &amp;&amp; . "$NVM_DIR/nvm.sh"
+nvm install --lts &amp;&amp; npm install -g @google/gemini-cli
+gemini</pre>
+  </li>
+  <li><b>Grok CLI</b> (xAI)
+<pre>curl -fsSL https://x.ai/cli/install.sh | bash
+export PATH="$HOME/.grok/bin:$PATH"
+grok</pre>
+  </li>
+</ul>
+
+<ul>
+  <li><b>Read our wiki</b> (for those more patient): <a href="https://sourceforge.net/p/gobo-linux-refined/wiki/Home/">sourceforge.net/p/gobo-linux-refined/wiki/Home</a></li>
+  <li><b>Apps you might like to try out on this OS:</b> <a href="https://goborefined.org/apps/">goborefined.org/apps</a></li>
+  <li><b>For developers:</b> <a href="https://github.com/landlubber2/GoboRefined">github.com/landlubber2/GoboRefined</a></li>
+  <li><b>See how far this desktop design has come</b> — Awesome, the current window manager GoboRefined is based on: <a href="https://awesomewm.org/apidoc/">awesomewm.org/apidoc</a></li>
+  <li><b>Check out the chads who made this project possible:</b> <a href="https://gobolinux.org/documentation.html">gobolinux.org/documentation.html</a> (you can read more about the GoboLinux filesystem here)</li>
+  <li><b>Need a system report for a bug?</b> <b>Settings &gt; About &gt; Save system report</b> (or <code>gobo-report</code> in a terminal) saves one text file in your home folder.</li>
 </ul>
 
 <p class="dim" style="margin-top:32px">Window manager reference: open a terminal and type <code>pinfo awesome</code> (or Settings &gt; Manual &gt; Window manager reference).</p>

@@ -10,7 +10,7 @@
 set -e
 export MSYS_NO_PATHCONV=1
 export PATH="$PATH:/c/Program Files/Oracle/VirtualBox"
-VM=GoboLinux-017.01
+VM="${VM:-GoboLinux-017.01}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHOTS="${SHOTS:-$TEMP}"
 case "$1" in

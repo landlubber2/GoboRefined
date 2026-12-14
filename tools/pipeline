@@ -208,17 +208,19 @@ cmd_test() {
    local only_suites=""
    local skip_rollback=0
    local keep_running=0
+   local save_baselines=0
 
    while [ $# -gt 0 ]; do
       case "$1" in
-         --snapshot)      snap="$2"; shift 2 ;;
-         --update)        update_file="$2"; shift 2 ;;
-         --report)        report_file="$2"; shift 2 ;;
-         --only)          only_suites="$2"; shift 2 ;;
-         --skip-rollback) skip_rollback=1; shift ;;
-         --keep-running)  keep_running=1; shift ;;
-         -h|--help)       sed -n '2,15p' "$0"; exit 0 ;;
-         *)               die "test: unknown option '$1'" ;;
+         --snapshot)       snap="$2"; shift 2 ;;
+         --update)         update_file="$2"; shift 2 ;;
+         --report)         report_file="$2"; shift 2 ;;
+         --only)           only_suites="$2"; shift 2 ;;
+         --skip-rollback)  skip_rollback=1; shift ;;
+         --keep-running)   keep_running=1; shift ;;
+         --save-baselines) save_baselines=1; shift ;;
+         -h|--help)        sed -n '2,15p' "$0"; exit 0 ;;
+         *)                die "test: unknown option '$1'" ;;
       esac
    done
    want_suite() { [ -z "$only_suites" ] || [[ ",$only_suites," == *",$1,"* ]]; }
@@ -304,6 +306,33 @@ cmd_test() {
       record_suite "settings-pages" "$st" "$p" "$f" "$((t1 - t0))"
    fi
 
+   # 1b. Desktop & integration smoke test (Release Gate Layer B: SVG/Papirus, GVFS/DBus, TLS, archives, real GUI apps)
+   if want_suite "desktop-smoke" && [ -f "$REPO/vm/desktop-smoke-test.sh" ]; then
+      t0=$(date +%s); log="$rundir/desktop-smoke.log"
+      bash "$REPO/vm/desktop-smoke-test.sh" > "$log" 2>&1 || true
+      t1=$(date +%s)
+      read -r st p f < <(parse_suite_result "$log")
+      record_suite "desktop-smoke" "$st" "$p" "$f" "$((t1 - t0))"
+   fi
+
+   # 1c. Visual 4-screenshot pack + baseline diff scorer (Release Gate Layer C)
+   if want_suite "screenshots" && [ -f "$REPO/vm/desktop-screenshots.sh" ]; then
+      t0=$(date +%s); log="$rundir/screenshots.log"
+      local shots_dir="$rundir/screenshots"
+      local base_dir="$REPO/vm/baselines/desktop"
+      mkdir -p "$shots_dir"
+      bash "$REPO/vm/desktop-screenshots.sh" "$shots_dir" > "$log" 2>&1 || true
+      if [ "$save_baselines" = "1" ]; then
+         mkdir -p "$base_dir"
+         cp -f "$shots_dir"/*.png "$base_dir"/ 2>/dev/null || true
+         echo "Saved golden baseline screenshots to $base_dir" >> "$log"
+      fi
+      "$NODE" "$(cygpath -w "$REPO/tools/screenshot-score.js")" "$(cygpath -w "$shots_dir")" "$(cygpath -w "$base_dir")" >> "$log" 2>&1 || true
+      t1=$(date +%s)
+      read -r st p f < <(parse_suite_result "$log")
+      record_suite "screenshots" "$st" "$p" "$f" "$((t1 - t0))"
+   fi
+
    # 2. GoboHide test
    if want_suite "gobohide"; then
       t0=$(date +%s); log="$rundir/gobohide.log"
@@ -320,6 +349,33 @@ cmd_test() {
       t1=$(date +%s)
       read -r st p f < <(parse_suite_result "$log")
       record_suite "browser-update" "$st" "$p" "$f" "$((t1 - t0))"
+   fi
+
+   # 2c. P4 update status + 0.10.11 desktop polish test (signed index.json, dark/light portal, CopyQ, Hotspot QR)
+   if want_suite "update-status" && S 'command -v gobo-update-check >/dev/null 2>&1'; then
+      t0=$(date +%s); log="$rundir/update-status.log"
+      bash "$REPO/vm/update-status-test.sh" > "$log" 2>&1 || true
+      t1=$(date +%s)
+      read -r st p f < <(parse_suite_result "$log")
+      record_suite "update-status" "$st" "$p" "$f" "$((t1 - t0))"
+   fi
+
+   # 2d. Rolling app lanes test (0.11.2: gobo-lane standard, live Google Chrome PGP verify, synthetic apt-deb lifecycle, Firefox remove/reinstall)
+   if want_suite "rolling-lanes" && S 'command -v gobo-lane >/dev/null 2>&1'; then
+      t0=$(date +%s); log="$rundir/rolling-lanes.log"
+      bash "$REPO/vm/rolling-lanes-test.sh" > "$log" 2>&1 || true
+      t1=$(date +%s)
+      read -r st p f < <(parse_suite_result "$log")
+      record_suite "rolling-lanes" "$st" "$p" "$f" "$((t1 - t0))"
+   fi
+
+   # 2e. File transfers & Wayland AppImage compat test (0.11.4: libwayland-*, gobo-drop, GVfs FTP anon + user/pass)
+   if want_suite "transfer" && S 'command -v gobo-drop-server >/dev/null 2>&1'; then
+      t0=$(date +%s); log="$rundir/transfer.log"
+      bash "$REPO/vm/transfer-test.sh" > "$log" 2>&1 || true
+      t1=$(date +%s)
+      read -r st p f < <(parse_suite_result "$log")
+      record_suite "transfer" "$st" "$p" "$f" "$((t1 - t0))"
    fi
 
    # 3. Input focus regression test
@@ -339,6 +395,15 @@ cmd_test() {
       t1=$(date +%s)
       read -r st p f < <(parse_suite_result "$log")
       record_suite "net" "$st" "$p" "$f" "$((t1 - t0))"
+   fi
+
+   # 4b. 0.12.0: advanced network settings (trusted networks, sign-in pages, Private DNS, eduroam on hwsim)
+   if want_suite "net-advanced" && S 'command -v gobo-net >/dev/null 2>&1'; then
+      t0=$(date +%s); log="$rundir/net-advanced.log"
+      bash "$REPO/vm/net-advanced-test.sh" > "$log" 2>&1 || true
+      t1=$(date +%s)
+      read -r st p f < <(parse_suite_result "$log")
+      record_suite "net-advanced" "$st" "$p" "$f" "$((t1 - t0))"
    fi
 
    # 5. Sound profile test (retry once on known PulseAudio auto_null startup timing flake)
@@ -445,6 +510,11 @@ cmd_test() {
          printf '| %s | **%s** | %s | %s | %ss |\n' \
             "${r_name[$i]}" "${r_status[$i]}" "${r_pass[$i]}" "${r_fail[$i]}" "${r_time[$i]}"
       done
+      if [ -f "$rundir/screenshots.log" ] && grep -q '^### Visual Screenshot Score' "$rundir/screenshots.log"; then
+         echo
+         sed -n '/^### Visual Screenshot Score/,/^passed /p' "$rundir/screenshots.log" | sed '/^passed /d'
+         echo "- **Screenshots folder:** \`$rundir/screenshots\`"
+      fi
    } > "$report_file"
 
    say "Report written to: $report_file"
@@ -474,6 +544,11 @@ bootstrap_build_live_session() {
    # Switch to tty2 (root shell on live ISO needs no password, or try Win+Enter in Awesome)
    # Actually on 017.01 live session: Win+Enter opens urxvt as root directly!
    "$VB" controlvm "$VM" keyboardputscancode e0 5b 1c 9c e0 db
+   # 0.13.2 build: the live ISO asks language AND keymap; the Enter above only accepts the language, and the command
+   # typed next then landed in the keymap list ('d' = Dvorak, no SSH; 0.13.1 run 2, 0.13.2 run 1). One more Enter
+   # accepts the default keymap (us); on a shell prompt it is harmless.
+   sleep 4
+   "$VB" controlvm "$VM" keyboardputscancode 1c 9c
    sleep 3
    MSYS_NO_PATHCONV=1 "$VB" controlvm "$VM" keyboardputstring "dhcpcd -b enp0s3; sleep 5; wget -qO- http://10.0.2.2:8766/lab-ssh.sh | sh"
    "$VB" controlvm "$VM" keyboardputscancode 1c 9c
@@ -548,8 +623,12 @@ cmd_build() {
    say "Packing fresh repository tarball (vm/push-repo.sh --tarball)..."
    bash "$REPO/vm/push-repo.sh" --tarball > "$rundir/tarball.log" 2>&1
 
-   say "Restoring build snapshot '$build_snap'..."
-   "$VB" snapshot "$VM" restore "$build_snap"
+   if [ "$build_snap" != "none" ]; then
+      say "Restoring build snapshot '$build_snap'..."
+      "$VB" snapshot "$VM" restore "$build_snap"
+   else
+      say "Skipping snapshot restore (--build-snap none); using current VM disk state."
+   fi
    say "Starting build VM headless..."
    "$VB" startvm "$VM" --type headless
 
@@ -561,9 +640,15 @@ cmd_build() {
    say "Syncing guest clock ($utc_now UTC) and mounting SCRATCH091 + STAGE2..."
    S "set -e
       date -u -s '$utc_now' >/dev/null
+      # 0.13.1: the host SSD can stall writes for 30-60 s; the guest's default 30 s disk timeout then aborts
+      # them and ext3 turns the STAGE2 disk read-only (I/O errors). Give the disks 300 s (lab VM only).
+      for t in /sys/block/sd*/device/timeout; do echo 300 > \"\$t\"; done
       mkdir -p /Mount/Scratch /Mount/Stage2
       mountpoint -q /Mount/Scratch || mount LABEL=SCRATCH091 /Mount/Scratch
       mountpoint -q /Mount/Stage2  || mount LABEL=STAGE2 /Mount/Stage2
+      if [ '$needs_image' = 1 ]; then
+         find /Mount/Scratch/work/output -maxdepth 1 -type f \( -name '*.iso' -o -name '*.update' -o -name '*.sha256' \) -delete 2>/dev/null || true
+      fi
       df -h /Mount/Scratch /Mount/Stage2" | tee "$rundir/mounts.log"
 
    say "Unpacking fresh repository checkout into /Mount/Scratch/goborefined..."
@@ -638,7 +723,7 @@ cmd_build() {
    say "Running build/build.sh $build_cmd (logging to $rundir/build.log)..."
    local build_rc=0
    S "cd /Mount/Scratch/goborefined && WORK=/Mount/Scratch/work STAGE2=/Mount/Stage2/stage2 $extra_env $key_env bash build/build.sh $build_cmd" \
-      > "$rundir/build.log" 2>&1 || build_rc=$?
+      < /dev/null > "$rundir/build.log" 2>&1 || build_rc=$?
 
    # Belt-and-suspenders check: ensure signing key is gone from guest RAM
    S "rm -f /dev/shm/gobo-update-signing.pem" >/dev/null 2>&1 || true
@@ -668,6 +753,12 @@ cmd_build() {
          | tee "$rundir/checksums.log"
       iso_sha=$(awk '{print $1}' "$out_dir/GoboRefined-${version}.iso.sha256")
       upd_sha=$(awk '{print $1}' "$out_dir/GoboRefined-${version}.update.sha256")
+   fi
+
+   # 0.12.0: lab-only tools built by the hostapd-lab step (never in the image) -> vm/serve/lab-bin.tgz
+   if S "test -d /Mount/Stage2/stage2/upper/Data/Lab-Out" >/dev/null 2>&1; then
+      S "tar -C /Mount/Stage2/stage2/upper/Data/Lab-Out -czf - ." > "$REPO/vm/serve/lab-bin.tgz" &&
+         say "Lab tools copied to vm/serve/lab-bin.tgz"
    fi
 
    say "Unmounting build roots and powering off build VM..."

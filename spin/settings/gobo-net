@@ -1,0 +1,300 @@
+#!/bin/bash
+# gobo-net — GoboRefined 0.12.0: what happens after a network connects (docs/network-plan.md).
+# Runs as root: from dhcpcd's hook (90-gobo-net) and from gobo-settings-helper. GoboNet,
+# wpa_supplicant and dhcpcd are unchanged; this only adds to them.
+#
+#   gobo-net event REASON IFACE   (dhcpcd hook) keep Private DNS in resolv.conf, then check in the background
+#   gobo-net check                look for a sign-in page ("captive portal"), switch Private DNS, firewall
+#   gobo-net dns off|quad9|cloudflare|google|custom NAME   Private DNS (DNS over TLS through Unbound)
+#   gobo-net boot                 (boot scripts) resolv.conf back to dhcpcd's copy; nothing started
+#   gobo-net status               the state file (portal=..., dns=..., signin_url=...)
+#
+# Sign-in check: a plain HTTP request to CHECK_URL must answer "success". A redirect or another
+# page = the network wants a sign-in (state portal=signin, signin_url=...): the taskbar shows "Sign in
+# to the network", and the check repeats every 15 s until it passes. While signed out, resolv.conf is
+# dhcpcd's (sign-in pages only work with the network's own DNS). Once online, Private DNS (if chosen)
+# takes over: resolv.conf says 127.0.0.1 (Unbound, port 853 to the provider). If the provider cannot be
+# reached, nothing falls back to plain DNS: the state says dns=unreachable.
+set -u
+export PATH=/System/Index/bin:/System/Index/sbin
+export LC_ALL=C
+unset BASH_ENV ENV CDPATH GLOBIGNORE
+IFS=$' \t\n'
+umask 022
+
+LIB=/Data/Variable/lib/gobo-net             # settings (root, 755): private-dns, check-url (lab tests)
+RUN=/Data/Variable/run/gobo-net             # state (755; state 644)
+STATE_FILE=$RUN/state
+DHCP_COPY=$RUN/resolv.dhcp                  # resolv.conf as dhcpcd wrote it
+UNBOUND_CONF=$RUN/unbound.conf
+UNBOUND_PID=$RUN/unbound.pid
+LOCK=$RUN/.lock
+RESOLV=/etc/resolv.conf
+MARK="# gobo-net: Private DNS (Unbound on 127.0.0.1, DNS over TLS)"
+CA=/System/Settings/ssl/certs/ca-certificates.crt
+CHECK_URL_DEFAULT=http://detectportal.firefox.com/success.txt   # Firefox (in the image) asks it too
+LOG=/Data/Variable/log/gobo-net.log
+FIREWALL=/System/Index/bin/gobo-firewall
+
+die() { echo "gobo-net: $*" >&2; log "error: $*"; exit 1; }
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null; }
+[ "$(id -u)" = 0 ] || die "must be run as root"
+mkdir -p "$RUN" "$LIB"; chmod 755 "$RUN" "$LIB"
+
+valid_host() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$ ]] && [ ${#1} -le 253 ]; }
+valid_ip4() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; }
+
+# state KEY VALUE ...: rewrite the state file with these keys changed
+state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | head -n 1; }
+state_set() {
+   local tmp k v
+   tmp=$(mktemp "$RUN/.state.XXXXXX") || return 1
+   [ -f "$STATE_FILE" ] && cp "$STATE_FILE" "$tmp"
+   while [ $# -ge 2 ]
+   do
+      k=$1 v=$2; shift 2
+      v=${v//$'\n'/}
+      sed -i "/^$k=/d" "$tmp"
+      printf '%s=%s\n' "$k" "$v" >> "$tmp"
+   done
+   chmod 644 "$tmp"; mv -f "$tmp" "$STATE_FILE"
+}
+
+dns_choice() {   # off | quad9 | cloudflare | google | custom NAME
+   local c=""
+   [ -f "$LIB/private-dns" ] && read -r c n < "$LIB/private-dns"
+   case "$c" in
+      quad9|cloudflare|google) echo "$c" ;;
+      custom) valid_host "${n:-}" && echo "custom $n" || echo off ;;
+      *) echo off ;;
+   esac
+}
+
+check_url() {
+   local u=""
+   [ -f "$LIB/check-url" ] && u=$(head -n 1 "$LIB/check-url")
+   [[ "$u" =~ ^http://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._/-]*$ ]] || u=$CHECK_URL_DEFAULT
+   echo "$u"
+}
+
+# resolv.conf -------------------------------------------------------------------------------------
+ours() { [ -f "$RESOLV" ] && head -n 1 "$RESOLV" | grep -qxF "$MARK"; }
+save_dhcp_copy() {   # resolv.conf as dhcpcd wrote it (not ours)
+   if [ -f "$RESOLV" ] && ! ours
+   then cp -f "$RESOLV" "$DHCP_COPY.tmp" && chmod 644 "$DHCP_COPY.tmp" && mv -f "$DHCP_COPY.tmp" "$DHCP_COPY"
+   fi
+}
+write_resolv() {   # write_resolv FILE-CONTENT-ON-STDIN (keeps a symlink pointing where it points)
+   local target tmp
+   target=$(readlink -f "$RESOLV" 2>/dev/null || echo "$RESOLV")
+   tmp=$(mktemp "${target%/*}/.resolv.XXXXXX") || return 1
+   cat > "$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$target"
+}
+resolv_private() { printf '%s\nnameserver 127.0.0.1\noptions edns0 trust-ad\n' "$MARK" | write_resolv; }
+resolv_dhcp() {
+   ours || return 0
+   if [ -f "$DHCP_COPY" ]; then write_resolv < "$DHCP_COPY"; else printf '# gobo-net: no DNS from the network yet\n' | write_resolv; fi
+}
+dhcp_servers() {   # the network's own DNS servers (IPv4)
+   local f=$DHCP_COPY
+   [ -f "$f" ] || f=$RESOLV
+   awk '$1 == "nameserver" { print $2 }' "$f" | while read -r s; do valid_ip4 "$s" && [ "$s" != 127.0.0.1 ] && echo "$s"; done | head -n 3
+}
+
+# lookup_plain HOST: an IPv4 address of HOST from the network's own DNS (not Private DNS)
+lookup_plain() {
+   local h=$1 conf s
+   valid_ip4 "$h" && { echo "$h"; return 0; }
+   conf=$(mktemp "$RUN/.uh.XXXXXX") || return 1
+   {
+      echo 'server:'; echo '   username: ""'; echo '   chroot: ""'; echo "   directory: \"$RUN\""; echo '   module-config: "iterator"'
+      echo 'forward-zone:'; echo '   name: "."'
+      for s in $(dhcp_servers); do echo "   forward-addr: $s"; done
+   } > "$conf"
+   if [ -z "$(dhcp_servers)" ]; then rm -f "$conf"; return 1; fi
+   timeout 8 unbound-host -C "$conf" -t A "$h" 2>/dev/null | awk '/has address/ { print $NF }' | head -n 1
+   rm -f "$conf"
+}
+
+# Unbound -------------------------------------------------------------------------------------------
+unbound_running() { [ -f "$UNBOUND_PID" ] && kill -0 "$(cat "$UNBOUND_PID" 2>/dev/null)" 2>/dev/null; }
+unbound_stop() {
+   if unbound_running; then kill "$(cat "$UNBOUND_PID")" 2>/dev/null; sleep 0.5; fi
+   rm -f "$UNBOUND_PID"
+}
+provider_addrs() {   # provider_addrs CHOICE [NAME]: forward-addr lines (IP@853#NAME)
+   case "$1" in
+      quad9)      echo 9.9.9.9@853#dns.quad9.net; echo 149.112.112.112@853#dns.quad9.net ;;
+      cloudflare) echo 1.1.1.1@853#cloudflare-dns.com; echo 1.0.0.1@853#cloudflare-dns.com ;;
+      google)     echo 8.8.8.8@853#dns.google; echo 8.8.4.4@853#dns.google ;;
+      custom)     local ip; ip=$(lookup_plain "$2"); valid_ip4 "$ip" && echo "$ip@853#$2" ;;
+   esac
+}
+unbound_start() {   # unbound_start CHOICE [NAME]
+   local addrs a tmp
+   addrs=$(provider_addrs "$@")
+   [ -n "$addrs" ] || return 1
+   tmp=$(mktemp "$RUN/.unbound.XXXXXX") || return 1
+   {
+      echo "# choice: $*"
+      echo 'server:'
+      echo '   interface: 127.0.0.1'
+      echo '   port: 53'
+      echo '   access-control: 127.0.0.0/8 allow'
+      echo '   username: "nobody"'
+      echo '   chroot: ""'
+      echo "   directory: \"$RUN\""
+      echo "   pidfile: \"$UNBOUND_PID\""
+      echo '   use-syslog: no'
+      echo '   logfile: ""'
+      echo '   verbosity: 0'
+      echo '   module-config: "iterator"'
+      echo '   hide-identity: yes'
+      echo '   hide-version: yes'
+      echo '   qname-minimisation: yes'
+      echo '   do-not-query-localhost: no'
+      echo "   tls-cert-bundle: \"$CA\""
+      echo 'forward-zone:'
+      echo '   name: "."'
+      echo '   forward-tls-upstream: yes'
+      for a in $addrs; do echo "   forward-addr: $a"; done
+   } > "$tmp"
+   unbound-checkconf "$tmp" > /dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+   chmod 644 "$tmp"; mv -f "$tmp" "$UNBOUND_CONF"
+   unbound_stop
+   unbound -c "$UNBOUND_CONF" >> "$LOG" 2>&1 || return 1
+   local i; for i in 1 2 3 4 5 6 7 8 9 10; do unbound_running && return 0; sleep 0.3; done
+   return 1
+}
+# private DNS answers (a lookup through 127.0.0.1)
+dns_works() {
+   local conf r
+   conf=$(mktemp "$RUN/.uh.XXXXXX") || return 1
+   printf 'server:\n   username: ""\n   chroot: ""\n   directory: "%s"\n   module-config: "iterator"\n   do-not-query-localhost: no\nforward-zone:\n   name: "."\n   forward-addr: 127.0.0.1\n' "$RUN" > "$conf"
+   r=$(timeout 10 unbound-host -C "$conf" -t A "$1" 2>/dev/null)
+   rm -f "$conf"
+   echo "$r" | grep -q 'has address'
+}
+
+# apply_dns: Private DNS in or out, from the choice and the sign-in state
+apply_dns() {
+   local choice portal
+   save_dhcp_copy   # the network's own resolv.conf is kept before Private DNS replaces it
+   choice=$(dns_choice) portal=$(state_get portal)
+   if [ "$choice" = off ]
+   then
+      unbound_stop; resolv_dhcp; state_set dns off; return 0
+   fi
+   if [ "$portal" != online ]
+   then
+      resolv_dhcp; state_set dns waiting; return 0   # a sign-in page needs the network's DNS
+   fi
+   if ! unbound_running || [ "$(sed -n 's/^# choice: //p' "$UNBOUND_CONF" 2>/dev/null)" != "$choice" ]
+   then
+      # shellcheck disable=SC2086
+      unbound_start $choice || { unbound_stop; resolv_private; state_set dns unreachable; log "Private DNS ($choice): Unbound did not start"; return 0; }
+   fi
+   resolv_private
+   if dns_works "$(check_host)"
+   then state_set dns on
+   else state_set dns unreachable; log "Private DNS ($choice): no answer"
+   fi
+}
+check_host() { local u; u=$(check_url); u=${u#http://}; u=${u%%/*}; echo "${u%%:*}"; }
+
+# portal_check: online | signin | offline (and signin_url)
+portal_check() {
+   local url host port ip body code redirect out
+   url=$(check_url); host=$(check_host)
+   port=${url#http://}; port=${port%%/*}; [[ "$port" == *:* ]] && port=${port##*:} || port=80
+   if [ -z "$(dhcp_servers)" ] && ! valid_ip4 "$host"
+   then
+      # no DNS from the network: nothing to sign in to (or no network at all)
+      ip -4 route show default 2>/dev/null | grep -q . || { state_set portal offline signin_url ""; return; }
+   fi
+   ip=$(lookup_plain "$host")
+   if ! valid_ip4 "$ip"
+   then state_set portal offline signin_url ""; return
+   fi
+   body=$(mktemp "$RUN/.body.XXXXXX") || return
+   out=$(curl -s -m 8 --max-filesize 65536 -o "$body" -w '%{http_code} %{redirect_url}' --resolve "$host:$port:$ip" \
+         -H 'Cache-Control: no-cache' "$url" 2>/dev/null)
+   code=${out%% *} redirect=${out#* }
+   [ "$redirect" = "$out" ] && redirect=""
+   if [ "$code" = 200 ] && head -c 64 "$body" | grep -q '^success'
+   then state_set portal online signin_url ""
+   elif [ "$code" = 000 ] || [ -z "$code" ]
+   then state_set portal offline signin_url ""
+   else
+      [[ "$redirect" =~ ^https?://[A-Za-z0-9._~:/?#@!\$\&\'\(\)*+,\;=%-]{1,400}$ ]] || redirect=$url
+      state_set portal signin signin_url "$redirect"
+   fi
+   rm -f "$body"
+}
+
+network_id() {   # what this computer is connected to now (for the taskbar's "new network" note)
+   [ -x "$FIREWALL" ] && "$FIREWALL" networks 2>/dev/null | sed -n 's/^current //p' | head -n 1
+}
+
+do_check() {
+   exec 9> "$LOCK"
+   flock -n 9 || return 0   # one check at a time
+   local n=0 before
+   while :
+   do
+      before=$(state_get portal)
+      state_set checking yes
+      portal_check
+      apply_dns
+      [ -x "$FIREWALL" ] && "$FIREWALL" refresh > /dev/null 2>&1
+      state_set checking no network "$(network_id)" checked "$(date +%s)"
+      [ "$(state_get portal)" != "$before" ] && log "portal: $(state_get portal) dns: $(state_get dns)"
+      [ "$(state_get portal)" = signin ] || break
+      n=$((n + 1)); [ $n -lt 240 ] || break   # an hour of sign-in waiting at most
+      sleep 15
+   done
+}
+
+case "${1:-}" in
+   event)
+      [ $# -eq 3 ] || die "usage: gobo-net event REASON IFACE"
+      [[ "$2" =~ ^[A-Z0-9_]{1,20}$ ]] && [[ "$3" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "bad event"
+      case "$2" in
+         BOUND|BOUND6|RENEW|RENEW6|REBIND|REBIND6|REBOOT|REBOOT6|INFORM|INFORM6|STATIC|ROUTERADVERT|CARRIER|NOCARRIER|EXPIRE|EXPIRE6|STOP|STOPPED|RELEASE|DEPARTED) ;;
+         *) exit 0 ;;
+      esac
+      save_dhcp_copy
+      # dhcpcd just rewrote resolv.conf: keep Private DNS in it while it is on and working
+      if [ "$(dns_choice)" != off ] && [ "$(state_get portal)" = online ] && unbound_running
+      then resolv_private
+      fi
+      case "$2" in RENEW|RENEW6|REBIND|REBIND6) exit 0 ;; esac   # same network: no new check
+      state_set portal checking
+      setsid "$0" check < /dev/null > /dev/null 2>&1 &
+      exit 0 ;;
+   check)
+      [ $# -eq 1 ] || die "usage: gobo-net check"
+      do_check ;;
+   dns)
+      case "${2:-}" in
+         off|quad9|cloudflare|google) [ $# -eq 2 ] || die "usage: gobo-net dns off|quad9|cloudflare|google|custom NAME"
+            echo "$2" > "$LIB/private-dns" ;;
+         custom) [ $# -eq 3 ] && valid_host "$3" || die "a provider name looks like dns.example.org"
+            echo "custom $3" > "$LIB/private-dns" ;;
+         *) die "usage: gobo-net dns off|quad9|cloudflare|google|custom NAME" ;;
+      esac
+      chmod 644 "$LIB/private-dns"
+      log "private DNS: $(dns_choice)"
+      apply_dns
+      echo "dns=$(state_get dns)" ;;
+   boot)
+      [ $# -eq 1 ] || die "usage: gobo-net boot"
+      rm -f "$STATE_FILE" "$UNBOUND_PID"
+      resolv_dhcp ;;
+   status)
+      [ $# -eq 1 ] || die "usage: gobo-net status"
+      echo "private_dns=$(dns_choice)"
+      [ -f "$STATE_FILE" ] && cat "$STATE_FILE"
+      true ;;
+   *) echo "usage: gobo-net event|check|dns|boot|status" >&2; exit 1 ;;
+esac

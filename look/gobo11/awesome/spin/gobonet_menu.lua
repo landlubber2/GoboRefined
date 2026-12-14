@@ -273,6 +273,12 @@ function gobonet.new()
       return animated_operation { command = "gobonet connect " .. q(essid) } ()
    end
 
+   -- 0.12.0: a "username + password" network (WPA2/WPA3-Enterprise, eduroam): gobo-net-enterprise
+   -- asks for the username, password and domain once, then connects through GoboNet as usual
+   local function connect_enterprise(essid)
+      return animated_operation { command = "gobo-net-enterprise " .. q(essid) } ()
+   end
+
    local function autoconnect()
       return animated_operation { command = "gobonet autoconnect" } ()
    end
@@ -367,8 +373,14 @@ function gobonet.new()
             if essid and essid ~= "" then
                local label = " " .. essid
                curr_entry[1] = label
-               curr_entry[2] = function() is_connecting = connect(essid) end
+               local entry = curr_entry
+               curr_entry[2] = function()
+                  if entry.enterprise then is_connecting = connect_enterprise(essid)
+                  else is_connecting = connect(essid) end
+               end
             end
+         elseif key:match("^Authentication Suites") and curr_entry and value:match("802%.1x") then
+            curr_entry.enterprise = true   -- 0.12.0
          elseif key == "Quality" and curr_entry then
             local cur, max = value:match("^(%d+)/(%d+)")
             if cur then

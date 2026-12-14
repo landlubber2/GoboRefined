@@ -1,0 +1,5 @@
+# Extra case (not a real machine): hybrid laptop where no device reports boot_vga; the card with a
+# connected output wins although its number is higher.
+gpu 0000:00:02.0 i915 card1 renderD128 - eDP-1:connected
+gpu 0000:01:00.0 nouveau card0 renderD129 - -
+expect card=/dev/dri/card1 render=/dev/dri/renderD128 driver=i915 pci=0000:00:02.0 mode=hw reason=connected

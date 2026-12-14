@@ -30,7 +30,14 @@
 #   boot-ssh                         (boot scripts) start sshd if remote access is on
 #   firewall-status                  prints "on active", "on inactive", "off ..."
 #   firewall on|off                  the firewall (gobo-firewall) now and at every start
+#   firewall-ports                   (0.11.7) the ports kept open, "tcp 12345" per line
+#   firewall-port open|close tcp|udp|both PORT   keep a port open / close it again
+#   net-trust trust|untrust ID       (0.12.0) a network is Home/Trusted, or Public again (gobo-firewall)
+#   net-dns off|quad9|cloudflare|google|custom NAME   (0.12.0) Private DNS (gobo-net)
+#   net-check                        (0.12.0) look for a network sign-in page again (gobo-net check)
 #   update-status                    gobo-update --status
+#   update-check                     gobo-update-check check (signed index.json)
+#   update-install-online            gobo-update-check install-online (download, verify, gobo-update)
 #   update-install FILE              gobo-update --yes FILE (output streamed)
 #   update-rollback                  gobo-update --rollback
 #   bluetooth-service start|stop     the Bluetooth daemon (start also lifts an rfkill soft block)
@@ -56,6 +63,7 @@
 #                                    0.10.8: the login screen's list of accounts (lxdm.conf)
 #   boot-disks                       (boot scripts, 0.10.2) internal disks: groups, mounts,
 #                                    /Mount/Disks, the list for Settings; nobody in "disk"
+#   shutdown-sound                   (Shutdown, 0.11.8) alsactl store: the sound cards' mixer
 #   disk-access LOGIN                which disks LOGIN may open: "<id> on|off" lines on stdin,
 #                                    and "usb on|off" for a Simple account (USB drives)
 #   report                           root-only parts of the system report: last 400 kernel
@@ -84,6 +92,7 @@ SIMPLE_GROUP=simple                  # 0.9.1: Simple accounts
 REMOTE_GROUP=remote                  # 0.9.1: who may log in over SSH
 SIMPLE_APPS=$STATE/simple-apps       # 0.9.1: <login> = the programs of a Simple account
 FIREWALL=/System/Index/bin/gobo-firewall
+GOBO_NET=/System/Index/bin/gobo-net   # 0.12.0
 # 0.9.1: shortest password for new passwords (Simple accounts may have shorter ones)
 PW_MIN_ADMIN=8 PW_MIN_STANDARD=8 PW_MIN_SIMPLE=4
 
@@ -955,9 +964,62 @@ case "$cmd" in
       log "firewall: $1"
       "$FIREWALL" status ;;
 
+   firewall-ports)
+      nargs 0 "$@"
+      [ -x "$FIREWALL" ] || die "the firewall is not installed"
+      "$FIREWALL" ports ;;
+
+   firewall-port)
+      nargs 3 "$@"; need_admin_caller
+      [ -x "$FIREWALL" ] || die "the firewall is not installed"
+      case "$1" in open|close) ;; *) die "say open or close" ;; esac
+      "$FIREWALL" "$1" "$2" "$3" || die "the port could not be changed"
+      log "firewall-port: $1 $2 $3"
+      "$FIREWALL" ports ;;
+
+   # --- 0.12.0: trusted networks and Private DNS (docs/network-plan.md) ---
+   net-trust)
+      nargs 2 "$@"; need_admin_caller
+      [ -x "$FIREWALL" ] || die "the firewall is not installed"
+      case "$1" in trust|untrust) ;; *) die "say trust or untrust" ;; esac
+      "$FIREWALL" "$1" "$2" || die "the network could not be changed"
+      log "net-trust: $1 $2"
+      "$FIREWALL" networks ;;
+
+   net-dns)
+      need_admin_caller
+      [ -x "$GOBO_NET" ] || die "gobo-net is not installed"
+      case "${1:-}" in
+         off|quad9|cloudflare|google) nargs 1 "$@" ;;
+         custom) nargs 2 "$@" ;;
+         *) die "say off, quad9, cloudflare, google or custom NAME" ;;
+      esac
+      "$GOBO_NET" dns "$@" || die "Private DNS could not be changed"
+      log "net-dns: $*" ;;
+
+   net-check)
+      nargs 0 "$@"
+      [ -x "$GOBO_NET" ] || die "gobo-net is not installed"
+      setsid "$GOBO_NET" check < /dev/null > /dev/null 2>&1 &
+      true ;;
+
    update-status)
       nargs 0 "$@"; need_admin_caller
       gobo-update --status ;;
+
+   update-check)
+      nargs 0 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-update-check ] || die "gobo-update-check is not installed"
+      log "system update check requested by $caller"
+      /System/Index/bin/gobo-update-check check ;;
+
+   update-install-online)
+      nargs 0 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-update-check ] || die "gobo-update-check is not installed"
+      log "online system update requested by $caller"
+      /System/Index/bin/gobo-update-check install-online 2>&1; rc=$?
+      log "online system update finished: exit $rc"
+      exit $rc ;;
 
    update-install)
       nargs 1 "$@"; need_admin_caller
@@ -1082,20 +1144,30 @@ case "$cmd" in
       IFS= read -r PW || [ -n "${PW:-}" ] || die "no password given"
       [[ "$PW" =~ ^[\ -~]{8,63}$ ]] || { PW=""; die "the password must have 8 to 63 characters (letters, digits, punctuation; no accents)"; }
       psk=$(printf '%s\n' "$PW" | wpa_passphrase "$name" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+      pass_b64=$(printf '%s' "$PW" | base64 -w0 2>/dev/null || printf '%s' "$PW" | base64 | tr -d '\n')
       PW=""
       [ -n "$psk" ] || die "could not derive the Wi-Fi key"
       ssid_hex=$(printf '%s' "$name" | od -An -tx1 | tr -d ' \n')
       mkdir -p "$STATE"; chmod 755 "$STATE"
       new=$(mktemp "$STATE/.hotspot.XXXXXX") || die "could not save"
       chmod 600 "$new"
-      printf 'ssid_hex=%s\npsk=%s\n' "$ssid_hex" "$psk" > "$new"
+      printf 'ssid_hex=%s\npsk=%s\npass_b64=%s\n' "$ssid_hex" "$psk" "$pass_b64" > "$new"
       mv -f "$new" "$HS_CONF"
-      psk=""
+      psk="" pass_b64=""
       new=$(mktemp "$STATE/.hotspot.XXXXXX") || die "could not save"
       printf '%s\n' "$name" > "$new"; chmod 644 "$new"; mv -f "$new" "$HS_NAME"
       log "hotspot name and password set"
       if hs_active; then hs_stop; hs_start; log "hotspot restarted"; fi
       echo "saved" ;;
+
+   hotspot-qr)
+      nargs 0 "$@"; need_admin_caller
+      [ -f "$HS_NAME" ] && [ -f "$HS_CONF" ] || die "no hotspot configured yet"
+      pass_b64=$(sed -n 's/^pass_b64=//p' "$HS_CONF")
+      [ -n "$pass_b64" ] || die "password was saved before QR support; set name and password again to show a QR code"
+      cat "$HS_NAME"
+      printf '%s' "$pass_b64" | base64 -d
+      printf '\n' ;;
 
    hotspot)
       nargs 1 "$@"; need_admin_caller
@@ -1199,6 +1271,7 @@ case "$cmd" in
          printf '%s\t%s\t%s\t%s\n' "$name" "$pv" "$(date '+%Y-%m-%d')" "$caller" >> "$APPS_LIST"
          chmod 644 "$APPS_LIST"
          apps_mime_refresh
+         sync
          echo "INSTALLED-OK $name $pv"
       else rc=1; echo "the installation did not finish"
       fi
@@ -1316,6 +1389,7 @@ case "$cmd" in
       printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$pv" "$(date '+%Y-%m-%d')" "$caller" "$kind" >> "$APPS_LIST"
       chmod 644 "$APPS_LIST"
       apps_mime_refresh
+      sync
       log "app install (folder) finished: $name $pv"
       echo "INSTALLED-OK $name $pv $id" ;;
 
@@ -1342,6 +1416,7 @@ case "$cmd" in
          awk -F '\t' -v n="$name" -v v="$pv" '!($1 == n && $2 == v)' "$APPS_LIST" > "$APPS_LIST.new" && mv "$APPS_LIST.new" "$APPS_LIST"
          chmod 644 "$APPS_LIST"
          apps_mime_refresh
+         sync
          echo "REMOVED-OK $name $pv"; exit 0
       fi
       echo "the program could not be removed"; exit 1 ;;
@@ -1354,11 +1429,21 @@ case "$cmd" in
       apps_list_prune
       apps_mime_refresh
       lxdm_userlist || echo "gobo-settings-helper: note: the login screen's list of accounts was not updated" >&2   # 0.10.8
-      # P3: keep newest valid Firefox ESR active across A/B updates, and run daily auto-update check
-      if [ -x /System/Index/bin/gobo-browser-update ]
+      # Rolling app lanes (0.11.2; supersedes standalone browser-update boot call):
+      # reconcile persistent lanes across A/B updates, then run daily auto-updates for installed lanes only
+      if [ -x /System/Index/bin/gobo-lane ]
+      then
+         /System/Index/bin/gobo-lane reconcile > /dev/null 2>&1 || true
+         ( sleep 45; /System/Index/bin/gobo-lane auto-run ) > /dev/null 2>&1 < /dev/null &
+      elif [ -x /System/Index/bin/gobo-browser-update ]
       then
          /System/Index/bin/gobo-browser-update reconcile > /dev/null 2>&1 || true
          ( sleep 45; /System/Index/bin/gobo-browser-update auto-run ) > /dev/null 2>&1 < /dev/null &
+      fi
+      # P4: daily signed index.json check for system & kernel update status
+      if [ -x /System/Index/bin/gobo-update-check ]
+      then
+         ( sleep 60; /System/Index/bin/gobo-update-check auto-run ) > /dev/null 2>&1 < /dev/null &
       fi
       ;;
 
@@ -1383,6 +1468,74 @@ case "$cmd" in
          *) die "say on or off" ;;
       esac ;;
 
+   # --- 0.11.2: Rolling app lanes (gobo-lane) ----------------------------------------------
+   lane-install)
+      nargs 1 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      log "rolling lane install '$1' requested by $caller"
+      /System/Index/bin/gobo-lane install "$1" ;;
+
+   lane-update)
+      nargs 1 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      log "rolling lane update '$1' requested by $caller"
+      /System/Index/bin/gobo-lane update "$1" ;;
+
+   lane-undo)
+      nargs 1 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      log "rolling lane undo '$1' requested by $caller"
+      /System/Index/bin/gobo-lane undo "$1" ;;
+
+   lane-remove)
+      nargs 1 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      log "rolling lane remove '$1' requested by $caller"
+      /System/Index/bin/gobo-lane remove "$1" ;;
+
+   lane-auto)
+      nargs 2 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      case "$2" in
+         on|off) /System/Index/bin/gobo-lane auto "$1" "$2"; log "rolling lane '$1' auto-update set to $2 by $caller" ;;
+         *) die "say on or off" ;;
+      esac ;;
+
+   lane-add)
+      nargs 1 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      [ -e "$1" ] || die "file or folder not found: $1"
+      log "rolling lane add '$1' requested by $caller"
+      /System/Index/bin/gobo-lane add "$1" ;;
+
+   lane-unplug)
+      nargs 1 "$@"; need_admin_caller
+      [ -x /System/Index/bin/gobo-lane ] || die "gobo-lane is not installed"
+      log "rolling lane unplug '$1' requested by $caller"
+      /System/Index/bin/gobo-lane unplug "$1" ;;
+
+   # --- 0.11.4: Wi-Fi File Drop temporary firewall port (TCP 8090 only; cleared on reboot) ---
+   drop-port)
+      nargs 1 "$@"
+      if [ "$caller" != root ] && in_group "$SIMPLE_GROUP" "$caller"
+      then die "Simple accounts cannot open firewall ports for Wi-Fi File Drop"
+      fi
+      DROP_RUN=/Data/Variable/run/gobo-drop
+      case "$1" in
+         open)
+            mkdir -p "$DROP_RUN"
+            chmod 755 "$DROP_RUN"
+            printf 'port=8090\nuser=%s\nstarted=%s\n' "$caller" "$(date '+%Y-%m-%d %H:%M:%S')" > "$DROP_RUN/state"
+            chmod 644 "$DROP_RUN/state"
+            [ -x "$FIREWALL" ] && "$FIREWALL" refresh || true
+            log "gobo-drop port 8090 opened by $caller" ;;
+         close)
+            rm -f "$DROP_RUN/state"
+            [ -x "$FIREWALL" ] && "$FIREWALL" refresh || true
+            log "gobo-drop port 8090 closed by $caller" ;;
+         *) die "say open or close" ;;
+      esac ;;
+
    # --- 0.10.2: disks and USB drives per account ------------------------------------------
    boot-disks)   # (boot scripts) groups of the disks, mounts, /Mount/Disks, the list for Settings
       nargs 0 "$@"
@@ -1395,6 +1548,13 @@ case "$cmd" in
       for m in /dev/mapper/gobo-bitlk-*
       do [ -e "$m" ] && bitlk_close "${m##*/}"
       done
+      true ;;
+   shutdown-sound)   # (Shutdown, 0.11.8) save the sound cards' mixer; restored by alsa-utils' udev rule at the next start
+      nargs 0 "$@"
+      [ "$caller" = root ] || die "shutdown-sound is for the boot scripts"
+      ls /proc/asound/card[0-9]* > /dev/null 2>&1 || exit 0   # no sound card: nothing to save
+      mkdir -p /Data/Variable/lib/alsa
+      alsactl -f /Data/Variable/lib/alsa/asound.state store || log "shutdown-sound: alsactl store failed"
       true ;;
 
    disk-access)

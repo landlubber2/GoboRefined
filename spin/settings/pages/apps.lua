@@ -172,6 +172,8 @@ local function browse(C)
    return result
 end
 
+P.browse = browse   -- 0.13.3: Installed apps > Install... > GoboLinux package from a folder or FTP
+
 function P.build(C)
    local Gtk, GLib, Gio = C.Gtk, C.GLib, C.Gio
    local admin = C.kind() == "admin"

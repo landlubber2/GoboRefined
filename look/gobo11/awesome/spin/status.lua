@@ -145,35 +145,76 @@ end
 -- mixer: command for the sound control window (opened by a left click)
 function status.volume(mixer)
    local widget = wibox.widget.imagebox()
-   local state = { valid = false, volume = 0, mute = false, sink = "0" }
+   local state = { valid = false, volume = 0, mute = false }
    local tip = awful.tooltip({ objects = { widget } })
 
+   -- Parse the active default sink from `pactl info` + `pactl list sinks`.
+   -- Works on multi-sink laptops (HDMI #0 + Intel SOF speakers #1 + Bluetooth)
+   -- and all channel layouts (stereo, mono, surround), never hardcoding sink 0.
    local function parse(output)
-      local volume = output:match("volume: front.-([0-9]*)%%")
-      local mute = output:match("muted: ([yesno]*)")
-      state.valid = (volume ~= nil and mute ~= nil)
+      local def = output:match("Default Sink:%s*(%S+)")
+      local first_vol, first_mute
+      local matched_vol, matched_mute
+      local sinks_part = output:match("(Sink #%d+.*)")
+      if sinks_part then
+         local pos = 1
+         while pos do
+            local s_end = sinks_part:find("\nSink #%d+", pos + 1)
+            local block = s_end and sinks_part:sub(pos, s_end - 1) or sinks_part:sub(pos)
+            local name = block:match("\n%s*Name:%s*(%S+)")
+            local mute = block:match("\n%s*Mute:%s*(%a+)")
+            local vol  = block:match("\n%s*Volume:[^\n]-/%s*(%d+)%%")
+                      or block:match("\n%s*Volume:[^\n]-(%d+)%%")
+            if vol and mute then
+               local vnum = tonumber(vol)
+               if name == def then
+                  matched_vol, matched_mute = vnum, (mute == "yes")
+                  break
+               elseif not first_vol and name ~= "auto_null" then
+                  first_vol, first_mute = vnum, (mute == "yes")
+               end
+            end
+            pos = s_end and (s_end + 1) or nil
+         end
+      end
+      local vol = matched_vol or first_vol
+      local mute = (matched_vol ~= nil) and matched_mute or first_mute
+      state.valid = (vol ~= nil and mute ~= nil)
       if state.valid then
-         state.sink = output:match("%* index: ([0-9]*)") or state.sink
-         state.volume = tonumber(volume) or 0
-         state.mute = (mute == "yes")
+         state.volume = vol
+         state.mute = mute
       end
       widget:set_image(volume_icon(state))
       tip.text = not state.valid and "No sound device"
          or (state.mute and "Muted" or ("Volume " .. state.volume .. "%"))
    end
    local function refresh(command)
-      parse(pread((command and (command .. "; ") or "") .. "pacmd list-sinks 2>/dev/null"))
+      local cmd = (command and (command .. "; ") or "")
+         .. "LC_ALL=C pactl info 2>/dev/null; LC_ALL=C pactl list sinks 2>/dev/null"
+      parse(pread(cmd))
    end
 
    function widget:set_volume(val, delta)
+      refresh()
+      if not state.valid then
+         local arg = (delta == "+" and ("+" .. val .. "%"))
+            or (delta == "-" and ("-" .. val .. "%"))
+            or (val .. "%")
+         refresh("pactl set-sink-volume @DEFAULT_SINK@ " .. arg)
+         return
+      end
       local volume = state.volume
       if delta == "+" then volume = math.min(volume + val, 100)
       elseif delta == "-" then volume = math.max(0, volume - val)
-      else volume = val end
-      refresh("pactl set-sink-volume " .. state.sink .. " " .. volume .. "%")
+      else volume = math.max(0, math.min(val, 100)) end
+      local cmd = "pactl set-sink-volume @DEFAULT_SINK@ " .. volume .. "%"
+      if delta == "+" and state.mute then
+         cmd = "pactl set-sink-mute @DEFAULT_SINK@ 0 && " .. cmd
+      end
+      refresh(cmd)
    end
    function widget:toggle_mute()
-      refresh("pactl set-sink-mute " .. state.sink .. " " .. (state.mute and "no" or "yes"))
+      refresh("pactl set-sink-mute @DEFAULT_SINK@ toggle")
    end
 
    -- 0.8.5: right click = a menu of the outputs (speakers, headphones, HDMI, Bluetooth) to switch

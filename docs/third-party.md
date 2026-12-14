@@ -39,7 +39,7 @@ The project's own scripts, look files and tools (`installer/`, `look/gobo11/`, `
 | Intel processor microcode (program `Intel-Microcode`) | 20261110 | Intel microcode licence: redistribution in binary form allowed, no modification or reverse engineering (its `license` file, copied to `share/doc/intel-microcode/`) | https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/archive/refs/tags/microcode-20261110.tar.gz | no (the `intel-ucode` files only; dracut puts them into the early part of the initramfs) |
 | Firefox ESR (program `Firefox`, replaces the stock 136.0) | 153.7.0esr | MPL-2.0; Mozilla's official binary with Mozilla's branding (see point 5 below) | https://ftp.mozilla.org/pub/firefox/releases/153.7.0esr/linux-x86_64/en-US/firefox-153.7.0esr.tar.xz (sha256 matches the release's SHA256SUMS) | binary unchanged; added `distribution/policies.json` (`DisableAppUpdate`), the stock launcher script, menu entry and icon |
 | CA certificate bundle (Mozilla's list as extracted by the curl project) | 2026-11-05 | MPL-2.0 | https://curl.se/ca/cacert-2026-11-05.pem (sha256 matches the published `.sha256`) | no (copied over the image's bundle files, step `ca-bundle`) |
-| GNU C library (program `Glibc` 2.38; becomes the system's C library, the stock 2.30 stays in `/Programs/Glibc/2.30`) | 2.38 + stable-branch fixes up to commit 1970e818 (2026-11-18) | LGPL-2.1-or-later (most of the library); some parts under other free licences listed in its `COPYING`, `COPYING.LIB`, `LICENSES` | https://ftp.gnu.org/gnu/glibc/glibc-2.38.tar.xz (GPG signature checked) + https://sourceware.org/git/glibc.git branch `release/2.38/master` | **yes**: `spin/patches/glibc-2.38-branch-1970e818.patch` = the upstream stable-branch fixes (security fixes such as CVE-2023-4911); GoboLinux path changes from the upstream recipe (`/var/lib/nss_db`, `/var/cache/nscd`, the include/net check off) with `sed` (step `glibc`); built with `--enable-crypt`, all locales |
+| GNU C library (program `Glibc` 2.38; becomes the system's C library, the stock 2.30 stays in `/Programs/Glibc/2.30`) | 2.38 + stable-branch fixes up to commit 595fe1fd (2026-11-24, 229 commits) | LGPL-2.1-or-later (most of the library); some parts under other free licences listed in its `COPYING`, `COPYING.LIB`, `LICENSES` | https://ftp.gnu.org/gnu/glibc/glibc-2.38.tar.xz (GPG signature checked) + https://sourceware.org/git/glibc.git branch `release/2.38/master` | **yes**: `spin/patches/glibc-2.38-branch-595fe1fd.patch` = the upstream stable-branch fixes (security fixes such as CVE-2023-4911, CVE-2024-2961, CVE-2025-0395, CVE-2026-4437/4438, BZ 34993); GoboLinux path changes from the upstream recipe (`/var/lib/nss_db`, `/var/cache/nscd`, the include/net check off) with `sed` (step `glibc`); built with `--enable-crypt`, all locales |
 | Btrfs-Progs (program `Btrfs-Progs`; 0.10 btrfs layout, prototype: not in an image yet) | 7.3 | GPL-2.0-only (libbtrfsutil LGPL-2.1-or-later) | https://mirrors.edge.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/btrfs-progs-v7.3.tar.xz (sha256 equals kdave's `sha256sums.asc`) | no (built without convert, Python, documentation, libudev) |
 | rsync (program `Rsync`; 0.10 btrfs layout, prototype: not in an image yet) | 3.5.2 | GPL-3.0-or-later | https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz | no (built without xxhash and man pages) |
 | LibVA (program `LibVA`; 0.10.3, replaces 017.01's 2.7.0) | 2.24.1 | MIT | https://github.com/intel/libva/releases/download/2.24.1/libva-2.24.1.tar.bz2 | no (built without Wayland; driver folder /usr/lib/dri as the stock build) |
@@ -85,6 +85,105 @@ Built by `apps/<name>/build.sh` from the sources below (sha256 pinned in the scr
 | Photos (ours, `apps/photos/`) | 1.1 | MIT | this repository | ours |
 | LXTask (`LXTask--0.1.12`) | 0.1.12 | GPL-2.0-or-later | https://github.com/lxde/lxtask/archive/refs/tags/0.1.12.tar.gz | GTK 3 build; menu name "Task Manager", system icon |
 | Qalculate! (`Qalculate-GTK--5.13.0`): libqalculate 5.13.2 + qalculate-gtk 5.13.0 | 5.13 | GPL-2.0-or-later | https://github.com/Qalculate/libqalculate/releases/download/v5.13.2/libqalculate-5.13.2.tar.gz, https://github.com/Qalculate/qalculate-gtk/releases/download/v5.13.0/qalculate-gtk-5.13.0.tar.gz | no source change; library inside the program folder, developer files removed |
+| Pinta (`Pinta-2.1.2-x86_64.AppImage`, an AppImage, `apps/pinta/build.sh`) | 2.1.2 | MIT (parts from Paint.NET 3.36: MIT) | https://github.com/PintaProject/Pinta/releases/download/2.1.2/pinta-2.1.2.tar.gz | no source change; desktop file = upstream's English strings |
+| ↳ .NET runtime (inside the Pinta AppImage; self-contained publish with the .NET SDK 8.0.428, used only for building) | 8.0.34 | MIT (+ the runtime's ThirdPartyNotices, copied into the AppImage) | https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-linux-x64.tar.gz; runtime pack from nuget.org | unchanged |
+| ↳ NuGet libraries inside the Pinta AppImage: GtkSharp/GLibSharp/GioSharp/GdkSharp/AtkSharp/PangoSharp/CairoSharp 3.24.24.38 | 3.24.24.38 | LGPL-2.0 (GNU Library GPL v2, the project's LICENSE file; the package names none) | https://www.nuget.org/packages/GtkSharp/3.24.24.38 | unchanged |
+| ↳ NGettext 0.6.7 (MIT), ParagonClipper 6.4.2 (BSL-1.0), SharpZipLib 1.4.1 (MIT), Tmds.DBus 0.11.0 (MIT) | as listed | as listed | https://www.nuget.org/ | unchanged |
+| ↳ ICU (inside the Pinta AppImage, loaded as .NET app-local ICU) | 78.3 | Unicode-3.0 (ICU licence; copied into the AppImage) | https://github.com/unicode-org/icu/releases/download/release-78.3/icu4c-78.3-Ubuntu22.04-x64.tgz | unchanged (official binaries) |
+| ↳ AppImage runtime (type2-runtime) / appimagetool (build tool only) | 20251108 / 1.9.1 | MIT | https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64, https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage | unchanged |
+
+### Base refresh Wave P5a (0.10.9, built in stage 2)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| ZLib | 1.4 | Zlib | https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz | replaces stock 1.2.11 |
+| Expat | 2.11.0 | MIT | https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz | replaces stock 2.2.9 |
+| LibWebP | 1.6.0 | BSD-3-Clause | https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz | replaces stock 1.0.3 |
+| FreeType | 2.15.0 | FTL OR GPL-2.0-or-later | https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz | replaces stock 2.10.1 |
+| OpenSSL-Compat | 1.1.1w | OpenSSL | https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1w/openssl-1.1.1w.tar.gz | runtime `libssl.so.1.1`/`libcrypto.so.1.1` only |
+| OpenSSL | 3.5.9 | Apache-2.0 | https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz | LTS (to 2030); replaces stock 1.1.1d |
+| Sudo | 1.9.17p2 | ISC AND BSD-3-Clause | https://www.sudo.ws/dist/sudo-1.9.17p2.tar.gz | replaces stock 1.8.31p1 |
+| Curl | 8.23.0 | curl | https://github.com/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.xz | replaces stock 7.68.0 |
+| OpenSSH | 10.6p2 | SSH-OpenSSH | https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz | replaces stock 8.2p1 |
+| WPA_Supplicant | 2.12 | BSD-3-Clause | https://w1.fi/releases/wpa_supplicant-2.12.tar.gz | replaces stock 2.9 |
+| Nettle | 3.10.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz | side-by-side with stock 3.5.1 runtime |
+| LibTasn1 | 4.21.0 | LGPL-2.1-or-later | https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz | replaces stock 4.16.0 |
+| GnuTLS | 3.8.14 | LGPL-2.1-or-later | https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz | replaces stock 3.6.12 |
+| Wget | 1.25.0 | GPL-3.0-or-later | https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz | replaces stock 1.20.3 |
+| Git | 2.56.1 | GPL-2.0-only | https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz | replaces stock 2.25.0 |
+
+### Base refresh Wave P5b (0.10.10, built in stage 2)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| Dnsmasq | 2.93 | GPL-2.0-only OR GPL-3.0-only | https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.xz | replaces 2.91 |
+| LibPNG | 1.6.59 | libpng-2.0 | https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz | replaces stock 1.6.37 |
+| LibJPEG-Turbo | 3.2.1 | IJG AND BSD-3-Clause AND Zlib | https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz | replaces stock 2.0.4 |
+| TIFF | 4.7.2 | libtiff | https://download.osgeo.org/libtiff/tiff-4.7.2.tar.xz | side-by-side with stock 4.1.0 `.so.5` runtime |
+| LibXML2 | 2.13.9 | MIT | https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz | replaces stock 2.9.10 (`libxml2.so.2` ABI) |
+| SQLite | 3.54.1 | blessing | https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz | replaces stock 3.36.0 |
+| LibArchive | 3.8.11 | BSD-2-Clause | https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz | replaces stock 3.7.6 (OpenSSL 3.5) |
+| P11-Kit | 0.26.6 | BSD-3-Clause | https://github.com/p11-glue/p11-kit/releases/download/0.26.6/p11-kit-0.26.6.tar.xz | replaces stock 0.23.20 |
+| PCRE2 | 10.49 | BSD-3-Clause | https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz | new (required by GLib 2.88) |
+| DBus | 1.16.4 | AFL-2.1 OR GPL-2.0-or-later | https://dbus.freedesktop.org/releases/dbus/dbus-1.16.4.tar.xz | replaces stock 1.12.16 |
+| GLib | 2.88.4 | LGPL-2.1-or-later | https://download.gnome.org/sources/glib/2.88/glib-2.88.4.tar.xz | replaces stock 2.63.5 |
+| ATK | 2.38.0 | LGPL-2.0-or-later | https://download.gnome.org/sources/atk/2.38/atk-2.38.0.tar.xz | replaces stock 2.34.1 |
+| HarfBuzz | 15.2.0 | MIT | https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz | replaces stock 2.6.4 |
+| GDK-Pixbuf | 2.44.8 | LGPL-2.1-or-later | https://download.gnome.org/sources/gdk-pixbuf/2.44/gdk-pixbuf-2.44.8.tar.xz | replaces stock 2.40.0 |
+| GTK+ | 3.24.52 | LGPL-2.0-or-later | https://gitlab.gnome.org/GNOME/gtk/-/archive/3.24.52/gtk-3.24.52.tar.bz2 | replaces stock 3.24.13 |
+| Bluez | 5.88 | GPL-2.0-or-later AND LGPL-2.1-or-later | https://cdn.kernel.org/pub/linux/bluetooth/bluez-5.88.tar.xz | replaces stock 5.54 |
+
+### Base refresh Wave P5c (0.10.12, built in stage 2)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| XorgProto | 2026.1 | MIT | https://xorg.freedesktop.org/archive/individual/proto/xorgproto-2026.1.tar.xz | replaces stock 2019.2 |
+| LibXcvt | 0.1.3 | MIT | https://xorg.freedesktop.org/archive/individual/lib/libxcvt-0.1.3.tar.xz | new (required by Xorg-Server 21.1) |
+| Pixman | 0.46.4 | MIT | https://www.cairographics.org/releases/pixman-0.46.4.tar.gz | replaces stock 0.38.4 |
+| Xorg-Server | 21.1.26 | MIT | https://xorg.freedesktop.org/archive/individual/xserver/xorg-server-21.1.26.tar.xz | replaces stock 1.20.7 (built with `--prefix=/usr`, `modesetting` + `glamor`, OpenSSL 3.5 SHA1) |
+| XF86-Input-Evdev | 2.11.0 | MIT | https://xorg.freedesktop.org/archive/individual/driver/xf86-input-evdev-2.11.0.tar.xz | replaces stock 2.10.6 (Xorg 21.1 ABI) |
+| XF86-Input-Synaptics | 1.10.0 | MIT | https://xorg.freedesktop.org/archive/individual/driver/xf86-input-synaptics-1.10.0.tar.xz | replaces stock 1.9.1 (Xorg 21.1 ABI) |
+| XF86-Video-Fbdev | 0.5.1 | MIT | https://xorg.freedesktop.org/archive/individual/driver/xf86-video-fbdev-0.5.1.tar.xz | replaces stock 0.5.0 (Xorg 21.1 Video ABI 25) |
+| XF86-Video-Vesa | 2.6.0 | MIT | https://xorg.freedesktop.org/archive/individual/driver/xf86-video-vesa-2.6.0.tar.xz | replaces stock 2.4.0 (Xorg 21.1 Video ABI 25) |
+| Python | 3.13.18 | PSF-2.0 | https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz | replaces EOL stock 3.8.1 (linked against OpenSSL 3.5.9 + SQLite 3.54.1 + ZLib 1.4 + Expat 2.11.0 + BZ2) |
+
+### File Transfers & Wayland AppImage Compatibility (0.11.4, built in stage 2)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| Wayland | 1.26.0 | MIT | https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz | client/cursor/egl/server shared libs for Flutter/SDL2/Qt6/Electron AppImages (e.g. LocalSend); desktop stays X11 |
+| GSettings-Desktop-Schemas | 50.1 | LGPL-2.1-or-later | https://download.gnome.org/sources/gsettings-desktop-schemas/50/gsettings-desktop-schemas-50.1.tar.xz | standard GNOME GSettings schemas (required by GVfs) |
+| GVfs | 1.62.0 | LGPL-2.0-or-later | https://download.gnome.org/sources/gvfs/1.62/gvfs-1.62.0.tar.xz | minimal build (`ftp`/`ftps`/`ftpis`/`sftp`/`trash`) with `--prefix=/usr` for PCManFM `ftp://` (anonymous & user/password) and `sftp://` |
+| LibFM (Stage 2) | 1.2.5 | GPL-2.0-or-later | https://downloads.sourceforge.net/pcmanfm/libfm-1.2.5.tar.xz | rebuilt in stage 2 against GLib 2.88.4 + GTK 3.24.52 with `libfm-1.2.5-gobo.patch` + `libfm-1.2.5-gobo-drop.patch` (left-pane "Wi-Fi File Drop" shortcut) |
+
+### Sound stack (0.11.8, built in stage 2; `docs/audio-stack-plan.md`)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| ALSA-Lib | 1.2.16.1 | LGPL-2.1-or-later | https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2 | replaces stock 1.2.2 (same `libasound.so.2`); unchanged |
+| ALSA-UCM-Conf | 1.2.16.1 | BSD-3-Clause | https://www.alsa-project.org/files/pub/lib/alsa-ucm-conf-1.2.16.1.tar.bz2 | replaces stock 1.2.2; data copied unchanged |
+| ALSA-Utils | 1.2.16 | GPL-2.0-or-later | https://www.alsa-project.org/files/pub/utils/alsa-utils-1.2.16.tar.bz2 | replaces stock 1.2.1; unchanged (no alsaconf, bat, man pages) |
+| PulseAudio | 17.0 | LGPL-2.1-or-later (some parts GPL, see its `LICENSE`) | https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz | replaces stock 13.0 and the 0.8.5 Bluetooth modules (those are still built in stage 1 but no longer in the image); unchanged; Bluetooth with the native HSP/HFP backend, no oFono |
+
+### Network (0.12.0, built in stage 2; `docs/network-plan.md`)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| Unbound | 1.26.2 | BSD-3-Clause | https://nlnetlabs.nl/downloads/unbound/unbound-1.26.2.tar.gz | new; unchanged; Private DNS (DNS over TLS), only runs while Private DNS is on; its own event loop (no libevent) |
+| hostapd | 2.12 | BSD-3-Clause | https://w1.fi/releases/hostapd-2.12.tar.gz | **lab only, not in the image**: the test VM's WPA2-Enterprise access point (`vm/serve/lab-bin.tgz`) |
+
+### Fonts, Intel video driver, Polkit (0.13.3, built in stage 2)
+
+| Program | Version | Licence | Source | Notes |
+|---|---|---|---|---|
+| Liberation-Fonts | 2.1.5 | OFL-1.1 | https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz | new; the 12 TTFs unchanged, licence in the program's `doc/`; Arial/Times New Roman/Courier New map to them through fontconfig's stock metric aliases |
+| GmmLib | 22.10.2 | MIT | https://github.com/intel/gmmlib/archive/refs/tags/intel-gmmlib-22.10.2.tar.gz | new; unchanged; needed by the iHD driver |
+| Intel-Media-Driver | 26.3.5 | MIT and BSD-3-Clause | https://github.com/intel/media-driver/archive/refs/tags/intel-media-26.3.5.tar.gz | new; unchanged, default build (includes the prebuilt GPU kernels upstream ships in its source tree, "non-free" in Debian's sense: no source for those kernels, but MIT-licensed and redistributable); VA-API driver `iHD` in `/usr/lib/dri` |
+| Duktape | 2.7.0 | MIT | https://github.com/svaarala/duktape/releases/download/v2.7.0/duktape-2.7.0.tar.xz | new; unchanged; shared library only (Polkit's rules engine) |
+| Elogind | 255.27 | LGPL-2.1-or-later (some tools GPL-2.0-or-later) | https://github.com/elogind/elogind/archive/refs/tags/v255.27.tar.gz | new; one compile-time header shim (`x25_hdlc_proto`, for the build root's old kernel headers; no code change); our `logind.conf`/`sleep.conf` turn its power handling off; its udev rules are left out |
+| Jinja2 | 3.1.6 | BSD-3-Clause | https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl | **build only, not in the image** (elogind's meson templates) |
+| Polkit | 128 | LGPL-2.0-or-later | https://github.com/polkit-org/polkit/archive/refs/tags/128.tar.gz | new; unchanged; administrators = group `sys`; `pkexec` and `polkit-agent-helper-1` setuid root as upstream installs them |
+| Polkit-Gnome | 0.105 | LGPL-2.0-or-later | https://download.gnome.org/sources/polkit-gnome/0.105/polkit-gnome-0.105.tar.xz | new; unchanged; the password window, started by the desktop session (`look/gobo11/xinitrc`) |
 
 ## Inherited from the stock GoboLinux 017.01 ISO
 

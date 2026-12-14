@@ -104,7 +104,7 @@ ok "tester (standard) cannot list another home" "$(S "su tester -c 'ls /Users/la
 ok "sudo -n true fails for kid (Simple)" "$(S "su kid -c 'sudo -n true' 2>&1; echo rc=\$?")" "rc=1"
 ok "sudo -n true fails for tester (standard)" "$(S "su tester -c 'sudo -n true' 2>&1; echo rc=\$?")" "rc=1"
 ok "sudo with kid's password: not allowed" "$(S "cat $D/kidpw | su kid -c 'sudo -S -p \"\" true' 2>&1")" "not allowed\|not in the sudoers"
-ok "sudo -l for kid: only own-password, report, power, Wi-Fi switch" "$(S "cat $D/kidpw | su kid -c 'sudo -S -p \"\" -l' 2>&1 | grep -c '/System/Index/bin/'")" "^[34]$"
+ok "sudo -l for kid: only own-password, report, power/sleep, Wi-Fi switch, drop-port" "$(S "cat $D/kidpw | su kid -c 'sudo -S -p \"\" -l' 2>&1 | grep -c '/System/Index/bin/'")" "^[345]$"
 ok "kid may change own password (4+ characters)" "$(S "printf 'k1d2\n' | su kid -c 'SUDO_ASKPASS=$D/kidask sudo -A $HELPER own-password' 2>&1; echo rc=\$?")" "rc=0"
 S "printf k1d2 > $D/kidpw"
 ok "kid: own password of 3 characters refused" "$(S "printf 'k1d\n' | su kid -c 'SUDO_ASKPASS=$D/kidask sudo -A $HELPER own-password' 2>&1")" "too short"
@@ -194,9 +194,20 @@ ok "firewall on again" "$(H firewall on)" "on active"
 ok "SSH port closed while remote access is off" "$(S 'iptables -S GOBO_OPEN | grep -c "dport 22"')" "^0$"
 # (the lab's own sshd holds port 22, so the helper's sshd cannot start here: its options are
 # checked with sshd -T, the port with the firewall)
-ok "remote access on: port 22 open in the firewall" "$(H ssh on; S 'iptables -S GOBO_OPEN | grep -c "dport 22"')" "^1$"
-ok "sshd accepts the helper's options" "$(S "grep -c 'MaxAuthTries=3 -o LoginGraceTime=30 -o PermitEmptyPasswords=no' $HELPER | tr '\n' ' ';\$(command -v sshd) -T -o PermitRootLogin=no -o AllowGroups=remote -o MaxAuthTries=3 -o LoginGraceTime=30 -o PermitEmptyPasswords=no 2>&1 | grep -E '^(allowgroups|maxauthtries|logingracetime|permitemptypasswords|permitrootlogin) ' | sort | tr '\n' ' '")" "^1 allowgroups remote logingracetime 30 maxauthtries 3 permitemptypasswords no permitrootlogin no"
+# 0.12.0: every network is Public until trusted (per network); Remote access opens port 22 only on a
+# trusted one
+nid=""
+if S 'gobo-firewall networks > /dev/null 2>&1'
+then
+   ok "remote access on, Public network: port 22 stays closed" "$(H ssh on; S 'iptables -S GOBO_OPEN | grep -c "dport 22"')" "^0$"
+   nid=$(S 'gobo-firewall networks' | tr -d '\r' | sed -n 's/^current //p' | head -n 1)
+   ok "remote access on, trusted network: port 22 open in the firewall" "$(S "gobo-firewall trust '$nid'"; S 'iptables -S GOBO_OPEN | grep -c "dport 22"')" "^1$"
+else
+   ok "remote access on: port 22 open in the firewall" "$(H ssh on; S 'iptables -S GOBO_OPEN | grep -c "dport 22"')" "^1$"
+fi
+ok "sshd accepts the helper's options" "$(S "grep -c 'MaxAuthTries=3 -o LoginGraceTime=30 -o PermitEmptyPasswords=no' $HELPER | tr '\n' ' ';\$(command -v sshd) -T -o PermitRootLogin=no -o AllowGroups=remote -o MaxAuthTries=3 -o LoginGraceTime=30 -o PermitEmptyPasswords=no 2>&1 | tr 'A-Z' 'a-z' | grep -E '^(allowgroups|maxauthtries|logingracetime|permitemptypasswords|permitrootlogin) ' | sort | tr '\n' ' '")" "^1 allowgroups remote logingracetime 30 maxauthtries 3 permitemptypasswords no permitrootlogin no"
 ok "remote access off: port closed again" "$(H ssh off; S 'iptables -S GOBO_OPEN | grep -c "dport 22"')" "^0$"
+[ -n "$nid" ] && S "gobo-firewall untrust '$nid'" > /dev/null
 ok "sudo defaults: env_reset, secure_path, 5 minutes" "$(S 'grep -E "^Defaults" /Programs/Sudo/Settings/sudoers | tr "\n" " "')" "env_reset.*secure_path.*timestamp_timeout=5"
 ok "kernel settings applied" "$(S 'sysctl -n kernel.kptr_restrict fs.protected_symlinks net.ipv4.conf.all.rp_filter kernel.yama.ptrace_scope kernel.dmesg_restrict | tr "\n" " "')" "^1 1 1 1 1 $"
 echo "(kid kept for the session test; remove with: vm/accounts-test.sh remove)"

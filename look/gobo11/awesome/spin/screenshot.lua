@@ -1,7 +1,10 @@
--- Screenshots (0.6). Win+Shift+S: a small card with Area / Window / Screen; Print: the whole
--- screen at once. The picture is saved as ~/Pictures/Screenshots/Screenshot_<date>_<time>.png,
--- put on the clipboard (as image/png), and announced by a notification; clicking the
--- notification opens the folder in the file manager.
+-- Screenshots and screen recording (0.6 / 0.13.6). Win+Shift+S: a small card with Area / Window /
+-- Whole screen / Record; Print: the whole screen at once. Pictures are saved as
+-- ~/Pictures/Screenshots/Screenshot_<date>_<time>.png, put on the clipboard (as image/png), and
+-- announced by a notification; clicking the notification opens the folder in the file manager.
+-- Recordings are saved as ~/Videos/Recordings/Recording_<date>_<time>.mp4 using ffmpeg x11grab;
+-- while recording, a red dot and timer appear on the taskbar (click it or press Win+Shift+S again
+-- to stop cleanly).
 --
 -- 0.9.6: the screen is captured FIRST, as it is when the key is pressed, with any open menu or
 -- popup on it (start menu, network list, desktop menu, Power card...), and only then are the
@@ -12,6 +15,7 @@
 --   Window: the window that had the focus, as it was on the frozen picture (with its title bar;
 --           whatever covered it then, e.g. an open menu, is in the picture too)
 --   Screen: the monitor under the mouse pointer
+--   Record: closes the frozen picture and records the active monitor as an H.264 MP4
 -- Capturing uses ImageMagick's `import` on the root window (works with picom and with several
 -- monitors) into ~/.cache/gobo-screenshot/frozen.png (the home folder is private); cutting and
 -- saving is done with cairo.
@@ -20,14 +24,29 @@ local wibox = require("wibox")
 local gears = require("gears")
 local naughty = require("naughty")
 local beautiful = require("beautiful")
-local cairo = require("lgi").cairo
+local lgi = require("lgi")
+local cairo = lgi.cairo
+local glib = lgi.GLib
 local popups = require("spin.popups")
 
 local screenshot = {}
 
-local DIR = (os.getenv("HOME") or "/tmp") .. "/Pictures/Screenshots"
-local CACHE = (os.getenv("HOME") or "/tmp") .. "/.cache/gobo-screenshot"
+local HOME = os.getenv("HOME") or "/tmp"
+local DIR = HOME .. "/Pictures/Screenshots"
+local REC_DIR = HOME .. "/Videos/Recordings"
+local CACHE = HOME .. "/.cache/gobo-screenshot"
 screenshot.file_manager = "pcmanfm"
+
+-- Debounce against duplicate triggers when both Awesome's root binding and gobo-screenshot-keys
+-- (XInput2 raw key watcher) fire for the same physical keypress.
+local last_trigger = {}
+local function debounced(tag, window_us)
+   local now = glib.get_monotonic_time()
+   local prev = last_trigger[tag]
+   if prev and (now - prev) < (window_us or 350000) then return true end
+   last_trigger[tag] = now
+   return false
+end
 
 -- Icons for the card -------------------------------------------------------------------
 local function glyph(draw)
@@ -58,12 +77,183 @@ local function icons()
          cr:translate(5, 8); gears.shape.rounded_rect(cr, 38, 25, 3); cr:stroke()
          cr:move_to(12, 33); cr:line_to(26, 33); cr:move_to(19, 26); cr:line_to(19, 33); cr:stroke()
       end),
+      record = glyph(function(cr)   -- outer ring + vivid red dot
+         cr:set_line_width(2.5)
+         cr:arc(24, 24, 16, 0, 2 * math.pi)
+         cr:stroke()
+         cr:set_source_rgba(0.90, 0.22, 0.21, 1)
+         cr:arc(24, 24, 9.5, 0, 2 * math.pi)
+         cr:fill()
+      end),
    }
 end
 
-local function fail(text)
-   naughty.notify({ preset = naughty.config.presets.critical, title = "Screenshot failed",
+local function fail(text, title)
+   naughty.notify({ preset = naughty.config.presets.critical, title = title or "Screenshot failed",
       text = (tostring(text or "")):gsub("%s+$", "") })
+end
+
+-- Screen recording (0.13.6) ------------------------------------------------------------
+local rec_pid = nil
+local rec_file = nil
+local rec_start = 0
+local rec_stopping = false
+local rec_timer = nil
+local rec_widget = nil
+local rec_label = nil
+
+local function make_red_dot(size)
+   local img = cairo.ImageSurface("ARGB32", size, size)
+   local cr = cairo.Context(img)
+   cr:set_source_rgba(0.90, 0.22, 0.21, 1)
+   cr:arc(size / 2, size / 2, size / 2 - 1, 0, 2 * math.pi)
+   cr:fill()
+   return img
+end
+
+local function format_duration(sec)
+   sec = math.max(0, math.floor(sec))
+   local m = math.floor(sec / 60)
+   local s = sec % 60
+   return string.format("%d:%02d", m, s)
+end
+
+local function update_rec_indicator()
+   if not rec_widget then return end
+   if rec_pid then
+      rec_label.text = format_duration((glib.get_monotonic_time() - rec_start) / 1000000)
+      rec_widget.visible = true
+   else
+      rec_widget.visible = false
+   end
+end
+
+local function notify_recording_saved(file)
+   local folder = REC_DIR
+   naughty.notify({
+      title = "Recording saved",
+      text = file:match("[^/]+$") .. "\nIn Videos/Recordings. Click to open the folder.",
+      timeout = 8,
+      run = function(notification)
+         awful.spawn({ screenshot.file_manager, folder })
+         naughty.destroy(notification)
+      end,
+   })
+end
+
+local function file_nonempty(path)
+   local f = io.open(path, "rb")
+   if not f then return false end
+   local sz = f:seek("end") or 0
+   f:close()
+   return sz > 0
+end
+
+function screenshot.is_recording()
+   return rec_pid ~= nil
+end
+
+function screenshot.stop_recording()
+   if not rec_pid or rec_stopping then return end
+   rec_stopping = true
+   local pid = rec_pid
+   awful.spawn({ "kill", "-INT", tostring(pid) })
+   -- Safety net in case ffmpeg ever hangs on exit
+   gears.timer.start_new(5, function()
+      if rec_pid == pid then
+         awful.spawn({ "kill", "-TERM", tostring(pid) })
+      end
+      return false
+   end)
+end
+
+function screenshot.start_recording()
+   if rec_pid then return end
+   local g = (mouse.screen or awful.screen.focused()).geometry
+   local w = g.width - (g.width % 2)
+   local h = g.height - (g.height % 2)
+   if w < 2 or h < 2 then fail("Invalid screen size.", "Screen recording failed"); return end
+   local dpy = os.getenv("DISPLAY") or ":0.0"
+   local file = REC_DIR .. "/Recording_" .. os.date("%Y-%m-%d_%H-%M-%S") .. ".mp4"
+   awful.spawn.easy_async({ "mkdir", "-p", REC_DIR }, function()
+      if rec_pid then return end
+      rec_file = file
+      rec_stopping = false
+      rec_start = glib.get_monotonic_time()
+      local cmd = {
+         "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-f", "x11grab", "-framerate", "30",
+         "-video_size", string.format("%dx%d", w, h),
+         "-i", string.format("%s+%d,%d", dpy, g.x, g.y),
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+         "-pix_fmt", "yuv420p",
+         file,
+      }
+      local pid = awful.spawn.easy_async(cmd, function(_, err, _, code)
+         local was_stopping = rec_stopping
+         local saved = rec_file
+         rec_pid = nil
+         rec_file = nil
+         rec_stopping = false
+         if rec_timer then rec_timer:stop(); rec_timer = nil end
+         update_rec_indicator()
+         if saved and file_nonempty(saved) then
+            notify_recording_saved(saved)
+         elseif not was_stopping or (code ~= 0 and code ~= 255) then
+            fail(err ~= "" and err or "Could not record the screen.", "Screen recording failed")
+         end
+      end)
+      if type(pid) ~= "number" then
+         rec_file = nil
+         fail(tostring(pid), "Screen recording failed")
+         return
+      end
+      rec_pid = pid
+      update_rec_indicator()
+      rec_timer = gears.timer({ timeout = 1, call_now = false, autostart = true, callback = update_rec_indicator })
+   end)
+end
+
+-- Taskbar indicator: hidden when idle; red dot + live timer while recording (click to stop)
+function screenshot.record_widget()
+   if rec_widget then return rec_widget end
+   rec_label = wibox.widget {
+      text = "0:00",
+      font = beautiful.font_small,
+      valign = "center",
+      widget = wibox.widget.textbox,
+   }
+   local pill = wibox.widget {
+      {
+         {
+            { { image = make_red_dot(10), forced_width = 10, forced_height = 10,
+                widget = wibox.widget.imagebox },
+              valign = "center", widget = wibox.container.place },
+            rec_label,
+            spacing = 6,
+            layout = wibox.layout.fixed.horizontal,
+         },
+         left = 8, right = 8, top = 3, bottom = 3,
+         widget = wibox.container.margin,
+      },
+      bg = "#e5393528",
+      fg = beautiful.fg_normal,
+      shape = function(cr, w, h) gears.shape.rounded_rect(cr, w, h, 6) end,
+      shape_border_width = 1,
+      shape_border_color = "#e5393590",
+      widget = wibox.container.background,
+   }
+   pill:connect_signal("mouse::enter", function() pill.bg = "#e5393544" end)
+   pill:connect_signal("mouse::leave", function() pill.bg = "#e5393528" end)
+   pill:buttons(awful.button({}, 1, nil, function() screenshot.stop_recording() end))
+   awful.tooltip({
+      objects = { pill },
+      text = "Recording screen — click or press Win+Shift+S to stop",
+      delay_show = 0.4,
+   })
+   rec_widget = wibox.container.margin(pill, 4, 4, 8, 8)
+   rec_widget.visible = (rec_pid ~= nil)
+   return rec_widget
 end
 
 -- Capture ----------------------------------------------------------------------------
@@ -240,6 +430,7 @@ end
 
 -- mode: "area", "window", "screen" (Print = "screen"): captured at once, popups included
 function screenshot.take(mode)
+   if mode == "screen" and debounced("screen") then return end
    capture_then(function()
       if mode == "area" then show_overlay() end
       take_frozen(mode)
@@ -251,7 +442,10 @@ local popup, backdrop, buttons, grabber
 local sel = 1
 local open = false
 local ENTRIES = {
-   { "area", "Area", "a" }, { "window", "Window", "w" }, { "screen", "Whole screen", "s" },
+   { "area", "Area", "a" },
+   { "window", "Window", "w" },
+   { "screen", "Whole screen", "s" },
+   { "record", "Record", "r" },
 }
 
 local function highlight()
@@ -268,7 +462,13 @@ end
 
 local function choose(i)
    hide_card()
-   take_frozen(ENTRIES[i][1])   -- the frozen picture stays up for the area selection
+   local mode = ENTRIES[i][1]
+   if mode == "record" then
+      finish_all()   -- drop the frozen overlay so ffmpeg records the live screen
+      screenshot.start_recording()
+   else
+      take_frozen(mode)   -- the frozen picture stays up for the area selection
+   end
 end
 
 local function build()
@@ -295,7 +495,7 @@ local function build()
       row:add(b)
    end
    popup = wibox({
-      width = 3 * 104 + 2 * 8 + 28, height = 118 + 26, ontop = true, visible = false,
+      width = #ENTRIES * 104 + (#ENTRIES - 1) * 8 + 28, height = 118 + 26, ontop = true, visible = false,
       bg = beautiful.menu_bg_normal, fg = beautiful.fg_normal,
       border_width = 1, border_color = beautiful.menu_border_color,
       shape = function(cr, w, h) gears.shape.rounded_rect(cr, w, h, 10) end,
@@ -303,7 +503,7 @@ local function build()
    })
    popup:setup {
       { row,
-        { markup = '<span foreground="' .. beautiful.palette.fg_dim .. '">Saved to Pictures/Screenshots and copied</span>',
+        { markup = '<span foreground="' .. beautiful.palette.fg_dim .. '">Pictures/Screenshots (copied)  •  Videos/Recordings</span>',
           font = beautiful.font_small, align = "center", widget = wibox.widget.textbox },
         spacing = 6, layout = wibox.layout.fixed.vertical },
       margins = 14, widget = wibox.container.margin,
@@ -348,8 +548,11 @@ local function show_card()
 end
 
 -- Win+Shift+S: capture now (with whatever is open), close the popups, then the card over the
--- frozen picture. Pressed again while the card is up: the card closes.
+-- frozen picture. Pressed again while the card is up: the card closes. Pressed while recording:
+-- stops the recording cleanly.
 function screenshot.show()
+   if debounced("show") then return end
+   if screenshot.is_recording() then screenshot.stop_recording(); return end
    if open then screenshot.hide(); return end
    capture_then(show_card)
 end

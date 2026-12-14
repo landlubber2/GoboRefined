@@ -23,5 +23,5 @@ install() {
     inst_hook cmdline 90 "$moddir/goboab-cmdline.sh"
     inst_hook mount 10 "$moddir/goboab-mount.sh"
     inst_script "$moddir/goboab-root.sh" /sbin/goboab-root
-    inst_multiple mount umount mkdir rmdir mv rm cp cat sed tr sync chroot
+    inst_multiple mount umount mkdir rmdir mv rm cp cat sed tr sync chroot find
 }

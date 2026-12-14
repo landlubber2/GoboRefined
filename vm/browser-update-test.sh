@@ -40,6 +40,20 @@ ok "1-byte tampered SHA512SUMS rejected" "$pgp_out" "TAMPER=REJECTED"
 ok "wrong primary fingerprint rejected" "$pgp_out" "WRONGFP=REJECTED"
 
 echo "== 3. tampered mirror refused before unpack"
+# Wait if the boot/login auto-updater is mid-flight (e.g. Mozilla released a newer ESR),
+# and reset Current to the slot's 153.7.0esr so the synthetic 153.6.0esr <-> 153.7.0esr test is deterministic.
+S '
+for _ in $(seq 1 60); do
+   pgrep -f "gobo-browser-update.*(update|auto-tick)" >/dev/null 2>&1 || break
+   sleep 2
+done
+cur=$(readlink /Programs/Firefox/Current 2>/dev/null || true)
+if [ "$cur" != "153.7.0esr" ] && [ -d /Programs/Firefox/153.7.0esr ]; then
+   ln -sfn 153.7.0esr /Programs/Firefox/Current
+   SymlinkProgram Firefox 153.7.0esr >/dev/null 2>&1 || true
+   rm -rf "/Programs/Firefox/$cur" /Data/Variable/lib/gobo-browser-update/prev-version
+fi
+'
 tamper_upd=$(S '
 d=$(mktemp -d /Data/Variable/tmp/ff-mirror.XXXXXX)
 mkdir -p "$d/153.6.0esr/linux-x86_64/en-US"

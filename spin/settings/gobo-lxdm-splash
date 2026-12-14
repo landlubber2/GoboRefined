@@ -1,0 +1,42 @@
+#!/bin/sh
+# gobo-lxdm-splash — rotate the LXDM login banner through the pre-rendered splash variants.
+# Called as root by the lxdm-greeter-gtk wrapper right before the login screen renders.
+set -eu
+
+SPLASH_DIR="/Programs/GoboSpin/Current/share/gobo-lxdm/splashes"
+STATE_DIR="/Data/Variable/lib/gobo-lxdm"
+IDX_FILE="$STATE_DIR/index"
+LINK="$STATE_DIR/login.png"
+
+[ -d "$SPLASH_DIR" ] || exit 0
+set -- "$SPLASH_DIR"/[0-9][0-9].png
+[ -f "$1" ] || exit 0
+COUNT=$#
+
+mkdir -p "$STATE_DIR"
+chmod 755 "$STATE_DIR"
+
+IDX=0
+if [ -f "$IDX_FILE" ]; then
+   PREV=$(cat "$IDX_FILE" 2>/dev/null || echo 0)
+   case "$PREV" in
+      ''|*[!0-9]*) IDX=0 ;;
+      *) IDX=$(( (PREV + 1) % COUNT )) ;;
+   esac
+fi
+
+# Pick the (IDX+1)-th positional parameter
+TARGET=""
+i=0
+for f in "$@"; do
+   if [ "$i" -eq "$IDX" ]; then
+      TARGET="$f"
+      break
+   fi
+   i=$((i + 1))
+done
+[ -n "$TARGET" ] || TARGET="$1"
+
+ln -sfn "$TARGET" "$LINK"
+printf '%s\n' "$IDX" > "$IDX_FILE"
+chmod 644 "$IDX_FILE"

@@ -1,0 +1,46 @@
+#!/bin/sh
+# gobo-cage-run <cage folder> <vt|x11> [hello|android]: started by gobo-cage-helper as the user, on the new
+# virtual terminal (openvt) or, with "x11", as a window inside the user's X desktop (stage 2). On a VT it
+# waits until that terminal is the active one (seatd hands Cage the active VT). Records its pid, then
+# becomes Cage with the test client (hello, stage 1) or Android's full screen (android, stage 2:
+# <kit>/bin/gobo-android-ui). Log: $GOBO_CAGE_DIR/cage.log; Cage's debug log is kept small (kit 2.1): at
+# 1 MB it moves to cage.log.1 (one previous copy) and cage.log starts again.
+set -u
+CAGE=$1 VT=$2 CLIENT=${3:-hello}
+case "$VT" in [0-9]|[0-9][0-9]|x11) ;; *) exit 2 ;; esac
+# keep (0.13.1): Android moved to this Cage: its session runs already; a client that only waits (Cage ends with it)
+case "$CLIENT" in hello) RUN="$CAGE/bin/gobo-cage-hello" ;; android) RUN="$(dirname "$CAGE")/bin/gobo-android-ui" ;;
+   keep) RUN="$(dirname "$CAGE")/bin/gobo-android-keep" ;; *) exit 2 ;; esac
+[ -n "${GOBO_CAGE_DIR:-}" ] && [ -d "$GOBO_CAGE_DIR" ] && [ -O "$GOBO_CAGE_DIR" ] || exit 2
+log=$GOBO_CAGE_DIR/cage.log
+fifo=$GOBO_CAGE_DIR/cage.fifo
+rm -f "$fifo" "$log.1"
+mkfifo -m 600 "$fifo" || exit 2
+# the log writer: ends by itself when Cage (the fifo's only writer) ends
+awk -v f="$log" -v max=1048576 '
+   { print > f; fflush(f); n += length($0) + 1
+     if (n >= max) { close(f); system("mv -f \"" f "\" \"" f ".1\""); n = 0 } }' < "$fifo" > /dev/null 2>&1 &
+echo $! > "$GOBO_CAGE_DIR/log.pid"   # 0.13.1: gobo-cage-helper cage-stop ends it (Android's session can keep the fifo open)
+exec > "$fifo" 2>&1 < /dev/null
+rm -f "$fifo"
+i=0
+while [ "$VT" != x11 ] && [ "$(cat /sys/class/tty/tty0/active 2> /dev/null)" != "tty$VT" ]
+do
+   i=$((i + 1))
+   [ $i -le 50 ] || { echo "gobo-cage-run: VT $VT did not become active"; exit 1; }
+   sleep 0.1
+done
+echo "gobo-cage-run: $(date '+%F %T') user $(id -un), card ${WLR_DRM_DEVICES:-x11}, renderer $WLR_RENDERER, keyboard ${XKB_DEFAULT_LAYOUT:-x11}, client $CLIENT, output ${GOBO_CAGE_OUTPUT:-all}, no-modifiers ${WLR_DRM_NO_MODIFIERS:-0}, INTEL_DEBUG ${INTEL_DEBUG:-}"
+echo $$ > "$GOBO_CAGE_DIR/cage.pid"
+# -s: Ctrl+Alt+F<n> switches the virtual terminal (back to the desktop); -D: debug log (input devices)
+# 0.13.1 stage 4c: the first time Android is shown on screen 8 (per user), a note "Win+Shift+Tab or Ctrl+Alt+F7 = back
+# to Linux" for 6 seconds before Android (gobo-android-note, a still picture inside this Cage); remembered in the
+# user's config (Settings > Android shows the same line all the time)
+HINT=${HOME:-/nonexistent}/.config/goborefined/android-hint-shown
+if [ "$VT" != x11 ] && [ "$CLIENT" != hello ] && [ -d "${HOME:-/nonexistent}" ] && [ ! -e "$HINT" ] &&
+   mkdir -p "$HOME/.config/goborefined" && date '+%F %T' > "$HINT"
+then
+   exec "$CAGE/bin/cage" -s -D -- /System/Index/bin/sh -c '/System/Index/bin/python3 -I "$1" hint 6; exec "$2"' \
+      hint "$(dirname "$CAGE")/bin/gobo-android-note" "$RUN"
+fi
+exec "$CAGE/bin/cage" -s -D -- "$RUN"

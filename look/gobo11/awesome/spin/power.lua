@@ -31,6 +31,10 @@ local function system(command)
    awful.spawn.with_shell("sudo -n /System/Index/bin/" .. command)
 end
 
+function power.sleep()
+   system("gobo-sleep")
+end
+
 function power.toggle_mode()
    local new = (beautiful.mode == "light") and "dark" or "light"
    awful.spawn.easy_async_with_shell("sh " .. config_dir .. "set-mode.sh " .. new, function()
@@ -42,12 +46,22 @@ function power.toggle_mode()
    end)
 end
 
+-- 0.13.1 stage 4c: while Android runs, it is stopped cleanly first (spin/android.lua; the system's Shutdown
+-- script and LXDM's PostLogout stop it too when this path is not taken)
+function power.android_first(fn)
+   return function()
+      local ok, a = pcall(require, "spin.android")
+      if ok and a and a.stop_then then a.stop_then(fn) else fn() end
+   end
+end
+
 local function entries()
    local list = {
       { "Lock", beautiful.lock_icon, power.lock },
-      { "Log out", beautiful.logout_icon, function() awesome.quit() end },
-      { "Restart", beautiful.restart_icon, function() system("shutdown -r now") end },
-      { "Shut down", beautiful.power_icon, function() system("shutdown -h now") end },
+      { "Sleep", beautiful.sleep_icon, power.sleep },
+      { "Log out", beautiful.logout_icon, power.android_first(function() awesome.quit() end) },
+      { "Restart", beautiful.restart_icon, power.android_first(function() system("shutdown -r now") end) },
+      { "Shut down", beautiful.power_icon, power.android_first(function() system("shutdown -h now") end) },
    }
    return list
 end
@@ -70,7 +84,7 @@ end
 power.select = select                          -- lab tests
 function power.selected() return sel end       -- lab tests
 function power.is_open() return open end       -- lab tests
-function power.count() return #buttons end     -- lab tests (0.9.5: 4 entries)
+function power.count() return #buttons end     -- lab tests (0.11.5: 5 entries)
 
 function power.hide()
    if not open then return end

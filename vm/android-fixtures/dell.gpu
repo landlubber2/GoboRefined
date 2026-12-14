@@ -1,0 +1,9 @@
+# Older Dell laptop (owner, 2026-11-30): Intel UHD 630 drives the screen as card1; NVIDIA MX130 is card0.
+gpu 0000:00:02.0 i915 card1 renderD128 1 eDP-1:connected,HDMI-A-1:disconnected
+gpu 0000:01:00.0 nouveau card0 renderD129 0 -
+bypath pci-0000:00:02.0-card card1
+bypath pci-0000:00:02.0-render renderD128
+bypath pci-0000:01:00.0-card card0
+bypath pci-0000:01:00.0-render renderD129
+bypath pci-0000:00:02.0-platform-simple-framebuffer.0-card card0
+expect card=/dev/dri/card1 render=/dev/dri/renderD128 driver=i915 pci=0000:00:02.0 mode=hw reason=boot_vga

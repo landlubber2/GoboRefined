@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""gobo-drop-server — lightweight offline LAN/Wi-Fi file drop HTTP server for GoboRefined.
+
+Streams uploads and downloads directly to/from disk in 256 KB chunks so multi-GB files
+(such as system .update images) transfer cleanly without loading into RAM.
+Zero external dependencies (Python 3 stdlib only), zero internet required.
+"""
+
+import argparse
+import html
+import http.server
+import json
+import os
+import posixpath
+import re
+import signal
+import socket
+import socketserver
+import sys
+import tempfile
+import urllib.parse
+from datetime import datetime
+
+CHUNK_SIZE = 256 * 1024
+MAX_FILENAME_LEN = 200
+
+
+def emit(event, **fields):
+    fields["event"] = event
+    try:
+        sys.stdout.write(json.dumps(fields, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+
+
+def sanitize_filename(raw):
+    if not raw:
+        return ""
+    name = raw.replace("\\", "/").split("/")[-1]
+    name = "".join(ch for ch in name if ord(ch) >= 32 and ord(ch) != 127)
+    name = name.strip().lstrip(".")
+    name = re.sub(r"[\x00/\\]", "_", name)
+    if not name or name in (".", ".."):
+        return ""
+    if len(name) > MAX_FILENAME_LEN:
+        base, ext = os.path.splitext(name)
+        name = base[: MAX_FILENAME_LEN - len(ext)] + ext
+    return name
+
+
+def unique_dest_path(shared_dir, filename):
+    base, ext = os.path.splitext(filename)
+    candidate = os.path.join(shared_dir, filename)
+    if not os.path.exists(candidate):
+        return filename, candidate
+    for idx in range(2, 10000):
+        alt = f"{base} ({idx}){ext}"
+        candidate = os.path.join(shared_dir, alt)
+        if not os.path.exists(candidate):
+            return alt, candidate
+    raise OSError("too many files with the same name")
+
+
+def safe_resolve_existing(shared_dir, raw_name):
+    name = sanitize_filename(raw_name)
+    if not name or name != raw_name:
+        return None
+    root_real = os.path.realpath(shared_dir)
+    target = os.path.realpath(os.path.join(root_real, name))
+    if os.path.dirname(target) != root_real:
+        return None
+    if not os.path.isfile(target):
+        return None
+    return target
+
+
+def list_shared_files(shared_dir):
+    entries = []
+    root_real = os.path.realpath(shared_dir)
+    try:
+        with os.scandir(root_real) as it:
+            for entry in it:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                entries.append(
+                    {
+                        "name": entry.name,
+                        "size": st.st_size,
+                        "mtime": int(st.st_mtime),
+                    }
+                )
+    except OSError:
+        return []
+    entries.sort(key=lambda e: (-e["mtime"], e["name"].lower()))
+    return entries
+
+
+def build_index_html(hostname, folder_label):
+    host_esc = html.escape(hostname)
+    dir_esc = html.escape(folder_label)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wi-Fi File Drop — {host_esc}</title>
+<style>
+  :root {{
+    --bg: #0f1420; --card: #171e2e; --border: #28334a;
+    --text: #eef2fa; --muted: #9aa7bf; --accent: #4d94ff;
+    --accent2: #2f74e0; --ok: #38c172; --err: #f26464;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }}
+  .wrap {{ max-width: 720px; margin: 0 auto; }}
+  header {{ display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }}
+  h1 {{ margin: 0; font-size: 1.35rem; }}
+  .sub {{ color: var(--muted); font-size: 0.9rem; }}
+  .card {{
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; margin-bottom: 14px;
+  }}
+  .dropzone {{
+    border: 2px dashed var(--border); border-radius: 12px; padding: 26px 16px;
+    text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }}
+  .dropzone.over {{ border-color: var(--accent); background: rgba(77,148,255,0.1); }}
+  .btn {{
+    display: inline-block; background: var(--accent); color: #fff; border: 0;
+    border-radius: 10px; padding: 11px 18px; font-size: 0.98rem; font-weight: 600;
+    cursor: pointer; text-decoration: none;
+  }}
+  .btn:active {{ background: var(--accent2); }}
+  .btn.secondary {{ background: #263149; color: var(--text); padding: 7px 12px; font-size: 0.88rem; }}
+  .btn.danger {{ background: #6b242c; color: #fff; padding: 6px 11px; font-size: 0.84rem; }}
+  input[type=file] {{ display: none; }}
+  .queue {{ margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }}
+  .qitem {{ background: #101624; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }}
+  .qtop {{ display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 0.92rem; }}
+  .qname {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }}
+  .bar {{ height: 7px; background: #222d44; border-radius: 4px; overflow: hidden; margin: 7px 0 4px; }}
+  .bar > div {{ height: 100%; width: 0%; background: var(--accent); transition: width .1s linear; }}
+  .bar.ok > div {{ background: var(--ok); }}
+  .bar.err > div {{ background: var(--err); }}
+  .qmeta {{ font-size: 0.82rem; color: var(--muted); }}
+  .list-head {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
+  .list-head h2 {{ margin: 0; font-size: 1.05rem; }}
+  .files {{ list-style: none; margin: 0; padding: 0; }}
+  .files li {{
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 10px 0; border-top: 1px solid var(--border);
+  }}
+  .files li:first-child {{ border-top: 0; }}
+  .fname {{ word-break: break-word; font-weight: 500; }}
+  .fsize {{ color: var(--muted); font-size: 0.82rem; }}
+  .empty {{ color: var(--muted); text-align: center; padding: 16px 0; }}
+  noscript .fallback {{ margin-top: 12px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Wi-Fi File Drop</h1>
+    <div class="sub">{host_esc} &middot; {dir_esc}</div>
+  </header>
+
+  <section class="card">
+    <div class="dropzone" id="dz">
+      <div style="font-size:1.05rem;font-weight:600;margin-bottom:6px">Send files to {host_esc}</div>
+      <div class="sub" style="margin-bottom:14px">Tap to pick files or drag and drop them here</div>
+      <label class="btn" for="picker">Choose files</label>
+      <input id="picker" type="file" multiple>
+    </div>
+    <noscript>
+      <form class="fallback" method="post" action="/upload" enctype="multipart/form-data">
+        <input style="display:inline-block" type="file" name="file" required>
+        <button class="btn" type="submit">Upload</button>
+      </form>
+    </noscript>
+    <div class="queue" id="queue"></div>
+  </section>
+
+  <section class="card">
+    <div class="list-head">
+      <h2>Files on {host_esc}</h2>
+      <button class="btn secondary" id="refreshBtn" type="button">Refresh</button>
+    </div>
+    <ul class="files" id="files"><li class="empty">Loading...</li></ul>
+  </section>
+</div>
+<script>
+(function() {{
+  const dz = document.getElementById('dz');
+  const picker = document.getElementById('picker');
+  const queue = document.getElementById('queue');
+  const filesEl = document.getElementById('files');
+  const refreshBtn = document.getElementById('refreshBtn');
+
+  function fmtBytes(n) {{
+    if (n < 1024) return n + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB'];
+    let i = -1;
+    do {{ n /= 1024; i++; }} while (n >= 1024 && i < u.length - 1);
+    return n.toFixed(n >= 100 ? 0 : (n >= 10 ? 1 : 2)) + ' ' + u[i];
+  }}
+
+  async function loadFiles() {{
+    try {{
+      const r = await fetch('/api/files', {{ cache: 'no-store' }});
+      const data = await r.json();
+      filesEl.innerHTML = '';
+      if (!data.files || data.files.length === 0) {{
+        filesEl.innerHTML = '<li class="empty">No files in this folder yet.</li>';
+        return;
+      }}
+      for (const f of data.files) {{
+        const li = document.createElement('li');
+        const info = document.createElement('div');
+        const nm = document.createElement('div');
+        nm.className = 'fname';
+        nm.textContent = f.name;
+        const sz = document.createElement('div');
+        sz.className = 'fsize';
+        sz.textContent = fmtBytes(f.size);
+        info.appendChild(nm);
+        info.appendChild(sz);
+        const a = document.createElement('a');
+        a.className = 'btn secondary';
+        a.href = '/download/' + encodeURIComponent(f.name);
+        a.setAttribute('download', f.name);
+        a.textContent = 'Download';
+        li.appendChild(info);
+        li.appendChild(a);
+        filesEl.appendChild(li);
+      }}
+    }} catch (e) {{
+      filesEl.innerHTML = '<li class="empty">Could not load file list.</li>';
+    }}
+  }}
+
+  function uploadFile(file) {{
+    return new Promise((resolve) => {{
+      const item = document.createElement('div');
+      item.className = 'qitem';
+      const top = document.createElement('div');
+      top.className = 'qtop';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'qname';
+      nameEl.textContent = file.name;
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'btn danger';
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = 'Cancel';
+      top.appendChild(nameEl);
+      top.appendChild(cancelBtn);
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      const fill = document.createElement('div');
+      bar.appendChild(fill);
+      const meta = document.createElement('div');
+      meta.className = 'qmeta';
+      meta.textContent = 'Starting (' + fmtBytes(file.size) + ')...';
+      item.appendChild(top);
+      item.appendChild(bar);
+      item.appendChild(meta);
+      queue.prepend(item);
+
+      const xhr = new XMLHttpRequest();
+      const t0 = Date.now();
+      xhr.open('PUT', '/upload?name=' + encodeURIComponent(file.name), true);
+      xhr.upload.onprogress = function(ev) {{
+        if (!ev.lengthComputable) return;
+        const pct = Math.min(100, Math.round((ev.loaded / Math.max(1, ev.total)) * 100));
+        fill.style.width = pct + '%';
+        const sec = Math.max(0.1, (Date.now() - t0) / 1000);
+        const speed = fmtBytes(ev.loaded / sec) + '/s';
+        meta.textContent = pct + '% — ' + fmtBytes(ev.loaded) + ' / ' + fmtBytes(ev.total) + ' (' + speed + ')';
+      }};
+      xhr.onload = function() {{
+        cancelBtn.remove();
+        if (xhr.status >= 200 && xhr.status < 300) {{
+          bar.className = 'bar ok';
+          fill.style.width = '100%';
+          let saved = file.name;
+          try {{ saved = JSON.parse(xhr.responseText).saved_as || saved; }} catch (_) {{}}
+          meta.textContent = 'Saved as ' + saved + ' (' + fmtBytes(file.size) + ')';
+          loadFiles();
+        }} else {{
+          bar.className = 'bar err';
+          meta.textContent = 'Upload failed (' + xhr.status + ')';
+        }}
+        resolve();
+      }};
+      xhr.onerror = function() {{
+        cancelBtn.remove();
+        bar.className = 'bar err';
+        meta.textContent = 'Connection error';
+        resolve();
+      }};
+      xhr.onabort = function() {{
+        cancelBtn.remove();
+        bar.className = 'bar err';
+        meta.textContent = 'Cancelled';
+        resolve();
+      }};
+      cancelBtn.onclick = function() {{ xhr.abort(); }};
+      xhr.send(file);
+    }});
+  }}
+
+  async function handleFiles(fileList) {{
+    for (const f of Array.from(fileList)) {{
+      await uploadFile(f);
+    }}
+  }}
+
+  picker.addEventListener('change', () => {{
+    if (picker.files.length) handleFiles(picker.files);
+    picker.value = '';
+  }});
+  dz.addEventListener('click', (e) => {{
+    if (e.target.tagName !== 'LABEL' && e.target.tagName !== 'INPUT') picker.click();
+  }});
+  ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, (e) => {{
+    e.preventDefault(); dz.classList.add('over');
+  }}));
+  ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, (e) => {{
+    e.preventDefault(); dz.classList.remove('over');
+  }}));
+  dz.addEventListener('drop', (e) => {{
+    if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+  }});
+  refreshBtn.addEventListener('click', loadFiles);
+  loadFiles();
+}})();
+</script>
+</body>
+</html>
+"""
+
+
+class DropHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address, handler_class, shared_dir):
+        self.shared_dir = os.path.realpath(shared_dir)
+        self.hostname = socket.gethostname() or "GoboRefined"
+        super().__init__(server_address, handler_class)
+
+
+class DropHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        # Structured JSON events go to stdout via emit(); suppress noisy stderr logs.
+        pass
+
+    def _send_json(self, code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_text(self, code, text):
+        body = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        if path == "/" or path == "/index.html":
+            home = os.path.expanduser("~")
+            label = self.server.shared_dir
+            if label == home:
+                label = "~"
+            elif label.startswith(home + "/"):
+                label = "~" + label[len(home) :]
+            page = build_index_html(self.server.hostname, label).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(page)
+            return
+
+        if path == "/api/files":
+            self._send_json(200, {"files": list_shared_files(self.server.shared_dir)})
+            return
+
+        if path.startswith("/download/"):
+            raw_name = urllib.parse.unquote(path[len("/download/") :])
+            if "/" in raw_name or "\\" in raw_name or raw_name.startswith("."):
+                self._send_text(403, "Forbidden")
+                return
+            full = safe_resolve_existing(self.server.shared_dir, raw_name)
+            if not full:
+                self._send_text(404, "Not found")
+                return
+            try:
+                total = os.path.getsize(full)
+                start = 0
+                end = total - 1
+                status = 200
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    m = re.match(r"^bytes=(\d*)-(\d*)$", rng.strip())
+                    if m:
+                        s_str, e_str = m.group(1), m.group(2)
+                        if s_str != "":
+                            start = int(s_str)
+                            end = int(e_str) if e_str != "" else total - 1
+                        elif e_str != "":
+                            suffix = int(e_str)
+                            start = max(0, total - suffix)
+                            end = total - 1
+                        if start >= total or start > end:
+                            self.send_response(416)
+                            self.send_header("Content-Range", f"bytes */{total}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        end = min(end, total - 1)
+                        status = 206
+
+                length = (end - start + 1) if total > 0 else 0
+                self.send_response(status)
+                self.send_header("Content-Type", "application/octet-stream")
+                disp_name = urllib.parse.quote(os.path.basename(full))
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename*=UTF-8''{disp_name}",
+                )
+                self.send_header("Accept-Ranges", "bytes")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+
+                with open(full, "rb") as fp:
+                    if start > 0:
+                        fp.seek(start)
+                    left = length
+                    while left > 0:
+                        chunk = fp.read(min(CHUNK_SIZE, left))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                emit(
+                    "download",
+                    name=os.path.basename(full),
+                    size=length,
+                    client=self.client_address[0],
+                    time=datetime.now().strftime("%H:%M:%S"),
+                )
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except OSError as exc:
+                self._send_text(500, f"Read error: {exc}")
+            return
+
+        self._send_text(404, "Not found")
+
+    def do_PUT(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/upload":
+            self._send_text(404, "Not found")
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_name = (qs.get("name") or [""])[0]
+        name = sanitize_filename(raw_name)
+        if not name:
+            self._send_text(400, "Invalid filename")
+            return
+        try:
+            content_length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            content_length = -1
+        if content_length < 0:
+            self._send_text(411, "Content-Length required")
+            return
+
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".gobo-drop-", suffix=".part", dir=self.server.shared_dir)
+            emit("upload_start", name=name, size=content_length, client=self.client_address[0])
+            received = 0
+            with os.fdopen(fd, "wb") as out:
+                while received < content_length:
+                    to_read = min(CHUNK_SIZE, content_length - received)
+                    chunk = self.rfile.read(to_read)
+                    if not chunk:
+                        raise ConnectionError("client disconnected mid-upload")
+                    out.write(chunk)
+                    received += len(chunk)
+            saved_name, dest_path = unique_dest_path(self.server.shared_dir, name)
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, dest_path)
+            tmp_path = None
+            emit(
+                "upload_done",
+                name=saved_name,
+                size=received,
+                client=self.client_address[0],
+                time=datetime.now().strftime("%H:%M:%S"),
+            )
+            self._send_json(200, {"ok": True, "saved_as": saved_name, "size": received})
+        except Exception as exc:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            emit("upload_fail", name=name, reason=str(exc), client=self.client_address[0])
+            try:
+                self._send_text(500, f"Upload failed: {exc}")
+            except Exception:
+                pass
+
+    def do_POST(self):
+        # Fallback for browsers with JavaScript disabled (multipart/form-data single-file form)
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/upload":
+            self._send_text(404, "Not found")
+            return
+        ctype = self.headers.get("Content-Type", "")
+        m = re.search(r"boundary=([^\s;]+)", ctype)
+        if not m:
+            self._send_text(400, "Missing multipart boundary")
+            return
+        boundary = m.group(1).strip('"').encode("ascii", "ignore")
+        try:
+            remaining = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            remaining = -1
+        if remaining <= 0:
+            self._send_text(411, "Content-Length required")
+            return
+
+        delim = b"\r\n--" + boundary
+        buf = b""
+
+        def read_more():
+            nonlocal remaining, buf
+            if remaining <= 0:
+                return False
+            chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
+            if not chunk:
+                remaining = 0
+                return False
+            remaining -= len(chunk)
+            buf += chunk
+            return True
+
+        # Read headers of first part
+        while b"\r\n\r\n" not in buf and len(buf) < 65536:
+            if not read_more():
+                break
+        hdr_end = buf.find(b"\r\n\r\n")
+        if hdr_end < 0:
+            self._send_text(400, "Malformed multipart body")
+            return
+        part_hdr = buf[:hdr_end].decode("utf-8", "replace")
+        buf = buf[hdr_end + 4 :]
+        fm = re.search(r'filename="([^"]+)"', part_hdr)
+        name = sanitize_filename(fm.group(1) if fm else "upload.bin") or "upload.bin"
+
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".gobo-drop-", suffix=".part", dir=self.server.shared_dir)
+            written = 0
+            with os.fdopen(fd, "wb") as out:
+                while True:
+                    idx = buf.find(delim)
+                    if idx >= 0:
+                        out.write(buf[:idx])
+                        written += idx
+                        break
+                    keep = len(delim) + 4
+                    if len(buf) > keep:
+                        out.write(buf[:-keep])
+                        written += len(buf) - keep
+                        buf = buf[-keep:]
+                    if not read_more():
+                        out.write(buf)
+                        written += len(buf)
+                        break
+            # Drain any remaining trailer bytes
+            while remaining > 0:
+                if not self.rfile.read(min(CHUNK_SIZE, remaining)):
+                    break
+                remaining -= min(CHUNK_SIZE, remaining)
+            saved_name, dest_path = unique_dest_path(self.server.shared_dir, name)
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, dest_path)
+            tmp_path = None
+            emit(
+                "upload_done",
+                name=saved_name,
+                size=written,
+                client=self.client_address[0],
+                time=datetime.now().strftime("%H:%M:%S"),
+            )
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except Exception as exc:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            emit("upload_fail", name=name, reason=str(exc), client=self.client_address[0])
+            self._send_text(500, f"Upload failed: {exc}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="GoboRefined Wi-Fi File Drop server")
+    ap.add_argument("--dir", required=True, help="Directory to share and receive uploads into")
+    ap.add_argument("--port", type=int, default=8090, help="TCP port to listen on (default: 8090)")
+    ap.add_argument("--bind", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
+    args = ap.parse_args()
+
+    shared_dir = os.path.realpath(args.dir)
+    if not os.path.isdir(shared_dir):
+        emit("error", message=f"Folder does not exist: {shared_dir}")
+        return 1
+
+    try:
+        httpd = DropHTTPServer((args.bind, args.port), DropHandler, shared_dir)
+    except OSError as exc:
+        emit("error", message=f"Cannot bind port {args.port}: {exc}")
+        return 1
+
+    def stop_handler(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop_handler)
+    signal.signal(signal.SIGINT, stop_handler)
+
+    actual_port = httpd.server_address[1]
+    emit("ready", port=actual_port, dir=shared_dir)
+    try:
+        httpd.serve_forever(poll_interval=0.25)
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        httpd.server_close()
+        emit("stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

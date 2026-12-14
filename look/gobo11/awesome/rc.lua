@@ -24,6 +24,8 @@ local usb = require("spin.usb")
 local network = require("spin.network")
 local wifi_switch = require("spin.wifi_switch")
 local desktops = require("spin.desktops")
+-- 0.13.1 stage 4b: Android (its monitor follows RandR changes; the Desktops window's Android tile)
+pcall(require, "spin.android")
 local screenshot = require("spin.screenshot")
 local cliphist = require("spin.cliphist")
 local desktop_icons = require("spin.desktop_icons")   -- 0.6: ~/Desktop icons (PCManFM), Trash clean-up
@@ -618,10 +620,16 @@ end
 startpanel.on_taskbar_change = spin_taskbar_pins_refresh
 
 local mytaglist = {}
+-- 0.13.1: the desktop buttons show the one list of desktops (spin/desktops.lua) on every monitor;
+-- with one monitor that is the screen's own tags, as before
 mytaglist.buttons = awful.util.table.join(
-   awful.button({}, 1, awful.tag.viewonly),
+   awful.button({}, 1, function(t)
+      if screen.count() > 1 then desktops.show_tag(t, mouse.screen) else awful.tag.viewonly(t) end
+   end),
    awful.button({ modkey }, 1, awful.client.movetotag),
-   awful.button({}, 3, awful.tag.viewtoggle),
+   awful.button({}, 3, function(t)
+      if screen.count() == 1 or t.screen == mouse.screen then awful.tag.viewtoggle(t) end
+   end),
    awful.button({ modkey }, 3, awful.client.toggletag)
 )
 local mytasklist = {}
@@ -827,7 +835,8 @@ local task_template = {
 }
 
 awful.screen.connect_for_each_screen(function(s)
-   mytaglist[s] = awful.widget.taglist(s, awful.widget.taglist.filter.all, mytaglist.buttons)
+   mytaglist[s] = awful.widget.taglist({ screen = s, filter = awful.widget.taglist.filter.all,
+      buttons = mytaglist.buttons, source = function() return desktops.list() end })
 
    mytasklist[s] = awful.widget.tasklist({
       screen = s,
@@ -855,6 +864,7 @@ awful.screen.connect_for_each_screen(function(s)
 
    local right_layout = wibox.layout.fixed.horizontal()
    if s == screen.primary then
+      right_layout:add(screenshot.record_widget())
       right_layout:add(status_icon(wibox.widget.systray()))
       right_layout:add(status_icon(bluetooth.new({ icon_on = icon_theme():find_icon_path("bluetooth-active", 48) or find_icon("bluetooth"), icon_off = icon_theme():find_icon_path("bluetooth-disabled", 48) or find_icon("bluetooth") })))
       spin_debug.usb = usb.new({ icon = icon_theme():find_icon_path("drive-removable-media-usb", 48) or find_icon("drive-removable-media"), file_manager = file_manager })
@@ -872,16 +882,44 @@ awful.screen.connect_for_each_screen(function(s)
    -- desktop numbers on the left (0.9.5: on the right when the taskbar is aligned left), only
    -- while the screen has more than one desktop
    local tag_area = wibox.container.margin(mytaglist[s], 10, 0, 12, 12)
-   tag_area.visible = #s.tags > 1
+   tag_area.visible = #desktops.list() > 1
    desktops.on_change(function(changed_s)
-      if changed_s == s then tag_area.visible = #s.tags > 1 end
+      if changed_s == s and s.valid then tag_area.visible = #desktops.list() > 1 end
    end)
    spin_debug.tag_area = spin_debug.tag_area or {}
    spin_debug.tag_area[s] = tag_area
    bar_parts[s] = { tags = tag_area, center = center_layout, right = right_layout }
    arrange_bar(s)
 end)
-screen.connect_signal("removed", function(s) bar_parts[s] = nil; taskbar_pins_box[s] = nil end)
+screen.connect_signal("removed", function(s) bar_parts[s] = nil; taskbar_pins_box[s] = nil; mytaglist[s] = nil end)
+-- 0.13.1: with two monitors or more every taskbar shows every desktop: a change on one monitor
+-- redraws the desktop buttons of the others too
+local function taglists_update()
+   if screen.count() < 2 then return end
+   for s in screen do
+      if mytaglist[s] and mytaglist[s]._do_taglist_update then mytaglist[s]._do_taglist_update() end
+   end
+end
+tag.connect_signal("property::selected", taglists_update)
+tag.connect_signal("property::screen", taglists_update)
+tag.connect_signal("property::name", taglists_update)
+client.connect_signal("tagged", taglists_update)
+client.connect_signal("untagged", taglists_update)
+-- 0.13.1: a monitor plugged in or out (RandR): X does not light a new monitor by itself and keeps
+-- the area of one that is gone; displays.sh --hotplug does only that (a new monitor right of the
+-- others, a gone one off). Awesome then adds or removes its screen; spin/desktops.lua gives it a
+-- desktop of the one list or keeps the gone one's desktop with its windows.
+do
+   local hotplug_timer
+   awesome.connect_signal("screen::change", function(output, state)
+      if hotplug_timer then hotplug_timer:again(); return end
+      hotplug_timer = gears.timer.start_new(1, function()
+         hotplug_timer = nil
+         awful.spawn.with_shell("sh ~/.config/awesome/displays.sh --hotplug")
+         return false
+      end)
+   end)
+end
 spin_taskbar_pins_refresh()   -- 0.10.7: the pinned buttons, now that every screen has its taskbar
 
 
@@ -915,7 +953,8 @@ do
       local i = tonumber(f:read("*l") or "")
       f:close()
       os.remove(path)
-      local t = i and screen.primary.tags[i]
+      -- 0.13.1: with two monitors or more spin/desktops.lua puts every monitor's desktop back
+      local t = i and screen.count() == 1 and screen.primary.tags[i]
       if t then gears.timer.delayed_call(function() t:view_only() end) end
    end
 end
@@ -946,8 +985,8 @@ local global_actions = {
    ["start-menu"] = function() mymainmenu:show() end,
    search = function() launcher.show() end,
    desktops = function() desktops.show() end,
-   ["desktop-prev"] = function() awful.tag.viewprev() end,
-   ["desktop-next"] = function() awful.tag.viewnext() end,
+   ["desktop-prev"] = function() desktops.step(-1) end,   -- one monitor: awful.tag.viewprev(), as before
+   ["desktop-next"] = function() desktops.step(1) end,
    ["previous-window"] = function()
       awful.client.focus.history.previous()
       if client.focus then client.focus:raise() end
@@ -958,7 +997,7 @@ local global_actions = {
    files = function() awful.spawn(file_manager) end,
    browser = function() awful.spawn(browser) end,
    ["restart-desktop"] = function() awesome.restart() end,
-   ["quit-desktop"] = function() awesome.quit() end,
+   ["quit-desktop"] = function() power.android_first(function() awesome.quit() end)() end,   -- 0.13.1: Android stops first
    ["layout-next"] = function() awful.layout.inc(layouts, 1) end,
    ["layout-prev"] = function() awful.layout.inc(layouts, -1) end,
    ["focus-next"] = function()
@@ -1050,7 +1089,9 @@ local function fixed_globalkeys()
       awful.key({}, "XF86MonBrightnessDown", function() light_widget:dec_brightness(5) end,
          { description = "Lower screen brightness", group = "multimedia" }),
       awful.key({}, "XF86MonBrightnessUp", function() light_widget:inc_brightness(5) end,
-         { description = "Raise screen brightness", group = "multimedia" })
+         { description = "Raise screen brightness", group = "multimedia" }),
+      awful.key({}, "XF86Sleep", function() power.sleep() end,
+         { description = "Suspend to RAM (sleep)", group = "multimedia" })
    )
    -- Bind all key numbers to tags.
    -- Be careful: we use keycodes to make it works on any keyboard layout.
@@ -1060,6 +1101,7 @@ local function fixed_globalkeys()
       keys = awful.util.table.join(keys,
          awful.key({ modkey }, "#" .. i + 9,
             function()
+               if screen.count() > 1 then return desktops.view(i, mouse.screen) end   -- 0.13.1: the one list
                local tag = awful.tag.gettags(mouse.screen)[i]
                if tag then awful.tag.viewonly(tag) end
             end,
@@ -1067,6 +1109,10 @@ local function fixed_globalkeys()
          awful.key({ modkey, "Control" }, "#" .. i + 9,
             function()
                local tag = awful.tag.gettags(mouse.screen)[i]
+               if screen.count() > 1 then   -- 0.13.1: only a desktop of this monitor
+                  tag = desktops.list()[i]
+                  if tag and tag.screen ~= mouse.screen then tag = nil end
+               end
                if tag then awful.tag.viewtoggle(tag) end
             end,
             d("Also show desktop 1 (Win+Ctrl+1 ... 9)")),
@@ -1074,6 +1120,7 @@ local function fixed_globalkeys()
             function()
                if client.focus then
                   local tag = awful.tag.gettags(client.focus.screen)[i]
+                  if screen.count() > 1 then tag = desktops.list()[i] end   -- 0.13.1: the one list
                   if tag then awful.client.movetotag(tag) end
                end
             end,
@@ -1373,12 +1420,23 @@ client.connect_signal("manage", function(c, startup)
       end)
    end
 
-   -- Border resize
+   -- Border resize + border hover highlight (for both server-side and CSD windows)
    c:connect_signal("button::press", function(c, x, y, button)
       if not c.maximized and button == 1 and (x < 0 or x >= c.width or y < 0 or y >= c.height) then
          awful.mouse.client.resize(c)
       end
    end)
+   if c.type == "normal" or c.type == "dialog" then
+      c:connect_signal("mouse::move", function(c, x, y)
+         if x < 0 or x >= c.width or y < 0 or y >= c.height then
+            c.border_color = beautiful.border_hover
+         else
+            normal_border(c)
+         end
+      end)
+      c:connect_signal("mouse::enter", normal_border)
+      c:connect_signal("mouse::leave", normal_border)
+   end
 
    if not startup then
       -- Put windows in a smart way, only if they does not set an initial position.
@@ -1391,7 +1449,7 @@ client.connect_signal("manage", function(c, startup)
 end)
 
 client.connect_signal("request::titlebars", function(c, context, hints)
-   if not titlebars_enabled then
+   if not titlebars_enabled or c.requests_no_titlebar then
       return
    end
 
@@ -1459,18 +1517,135 @@ client.connect_signal("request::titlebars", function(c, context, hints)
 
    awful.titlebar(c, { size = beautiful.titlebar_height }):set_widget(layout)
 
-   -- Highlight the border while the mouse is on it (that is where resizing works)
-   c:connect_signal("mouse::move", function(c, x, y)
-      if x < 0 or x >= c.width or y < 0 or y >= c.height then
-         c.border_color = beautiful.border_hover
-      else
-         normal_border(c)
-      end
-   end)
-   c:connect_signal("mouse::enter", normal_border)
-   c:connect_signal("mouse::leave", normal_border)
-
 end)
+
+-- 0.11.6: Dynamically hide/show Awesome's titlebar when an app toggles CSD
+-- (e.g. Chrome "Use system title bar and borders", Firefox "Title Bar", GTK HeaderBar).
+client.connect_signal("property::requests_no_titlebar", function(c)
+   if c.requests_no_titlebar then
+      awful.titlebar.hide(c, "top")
+   elseif titlebars_enabled and (c.type == "normal" or c.type == "dialog")
+      and not (no_decorations[c.name] or no_decorations[c.class]) then
+      c:emit_signal("request::titlebars", "rules", {})
+      awful.titlebar.show(c, "top")
+   end
+end)
+
+-- 0.11.6: AwesomeWM 4.3's awful.ewmh.merge_maximization checks
+-- `if c._delayed_max_h and c._delayed_max_v` (falsy when both are false!) and
+-- toggles against `c.maximized_horizontal` instead of `c.maximized`, which silently
+-- breaks unmaximizing via □ or top-bar double-click on all CSD windows (PCManFM,
+-- Firefox, Chrome, Electron). Replace it with a fixed merge handler.
+client.disconnect_signal("request::geometry", awful.ewmh.merge_maximization)
+client.connect_signal("request::geometry", function(c, context, hints)
+   if context ~= "client_maximize_horizontal" and context ~= "client_maximize_vertical" then
+      return
+   end
+   hints = hints or {}
+   if not c._gobo_delay_max then
+      c._gobo_delay_max = true
+      gears.timer.start_new(1/60, function()
+         if c.valid then
+            local h, v = c._gobo_max_h, c._gobo_max_v
+            c._gobo_delay_max, c._gobo_max_h, c._gobo_max_v = nil, nil, nil
+            if h ~= nil and v ~= nil and h == v then
+               c.maximized = h
+               if not h then
+                  c.maximized_horizontal = false
+                  c.maximized_vertical = false
+               end
+            else
+               if h ~= nil then c.maximized_horizontal = h end
+               if v ~= nil then c.maximized_vertical = v end
+            end
+         end
+         return false
+      end)
+   end
+   local function next_val(field, long_field)
+      if hints.toggle then
+         if c[field] ~= nil then return not c[field] end
+         return not (c.maximized or c[long_field])
+      end
+      return hints.status
+   end
+   if context == "client_maximize_horizontal" then
+      c._gobo_max_h = next_val("_gobo_max_h", "maximized_horizontal")
+   else
+      c._gobo_max_v = next_val("_gobo_max_v", "maximized_vertical")
+   end
+end)
+
+-- 0.11.6: Smooth unmaximize when dragging a CSD window (Chrome, Firefox, PCManFM) out of maximized.
+client.connect_signal("request::geometry", function(c, context)
+   if context == "mouse.move" and c.maximized then
+      local m = mouse.coords()
+      c.maximized = false
+      local g = c:geometry()
+      c:geometry({ x = math.max(0, math.floor(m.x - g.width / 2)), y = math.max(0, m.y - 16) })
+   end
+end)
+
+-- 0.11.7: windows that draw their own frame (Google Chrome, Chromium/Electron apps) do not move or
+-- resize themselves: a press on their tab strip or edge asks the window manager with a
+-- _NET_WM_MOVERESIZE message, which Awesome 4.3 ignores (so Chrome with its own frame could not
+-- be dragged or resized, and 0.11.6 had to give it the system title bar back). gobo-wm-moveresize
+-- reports those requests; here they start the same move (with docking/snapping) and resize as
+-- Awesome's own title bar and border.
+do
+   local helper = "/System/Index/bin/gobo-wm-moveresize"
+   local corners = { [0] = "top_left", "top", "top_right", "right",
+                     "bottom_right", "bottom", "bottom_left", "left" }
+   local function on_request(line)
+      local win, dir = line:match("^(%d+) (%d+) ")
+      win, dir = tonumber(win), tonumber(dir)
+      if not win or not dir then return end
+      if dir == 11 then   -- the program cancels
+         if mousegrabber.isrunning() then mousegrabber.stop() end
+         return
+      end
+      if dir > 8 or mousegrabber.isrunning() then return end   -- 9/10: keyboard move/resize, not used
+      local c
+      for _, cl in ipairs(client.get()) do
+         if cl.window == win then c = cl break end
+      end
+      if not c or not c.valid or c.fullscreen then return end
+      -- the button may already be up (a quick click): then there is nothing to drag
+      local buttons = mouse.coords().buttons
+      if not (buttons[1] or buttons[2] or buttons[3]) then return end
+      client.focus = c
+      c:raise()
+      if dir == 8 then
+         docking.smart_mouse_move(c)
+      elseif not c.maximized then
+         awful.mouse.client.resize(c, corners[dir])
+      end
+   end
+   if gears.filesystem.file_executable(helper) then
+      -- one per session: an old copy (before an Awesome restart) is stopped first
+      awful.spawn.easy_async_with_shell("pkill -u \"$(id -u)\" -f 'bin/gobo-wm-moveresize$' ; true", function()
+         awful.spawn.with_line_callback({ helper }, { stdout = on_request })
+      end)
+   end
+end
+
+-- 0.13.6: Print and Win+Shift+S via XInput2 raw key events, so screenshots still fire even while a
+-- GTK, Qt or Chrome popup/context menu holds an active XGrabKeyboard.
+do
+   local helper = "/System/Index/bin/gobo-screenshot-keys"
+   local function on_key(line)
+      if line == "screenshot-screen" then
+         screenshot.take("screen")
+      elseif line == "screenshot" then
+         screenshot.show()
+      end
+   end
+   if gears.filesystem.file_executable(helper) then
+      awful.spawn.easy_async_with_shell("pkill -u \"$(id -u)\" -f 'bin/gobo-screenshot-keys$' ; true", function()
+         awful.spawn.with_line_callback({ helper }, { stdout = on_key })
+      end)
+   end
+end
 
 -- Rounded corners, except when a window fills the screen.
 local function update_shape(c)
@@ -1493,6 +1668,7 @@ client.connect_signal("property::maximized", adjust_border_width)
 -- the desktop ends (not on a restart), so it unmounts the drives it mounted.
 awesome.connect_signal("exit", function(restart)
    if not restart then
+      screenshot.stop_recording()
       awful.spawn.with_shell("pkill -u \"$(id -u)\" -x devmon")
    end
 end)
