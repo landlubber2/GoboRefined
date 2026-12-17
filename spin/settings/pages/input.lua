@@ -1,6 +1,5 @@
--- Input (0.13.8): Mouse and Touchpad settings powered by xf86-input-libinput.
--- Per-user (no administrator password required): saved to ~/.config/goborefined/input.conf
--- and applied live via /System/Index/bin/gobo-input-apply.
+-- Input (0.13.8 Synaptics): Mouse and Touchpad settings (per-user, no administrator password required).
+-- Saved to ~/.config/goborefined/input.conf and applied live via /System/Index/bin/gobo-input-apply.
 local P = { id = "input", title = "Input", icon = "input-mouse" }
 
 local DEFAULTS = {
@@ -9,10 +8,10 @@ local DEFAULTS = {
    mouse_accel = 1,
    touchpad_natural_scroll = 0,
    touchpad_scroll_speed = 50,
+   touchpad_momentum = 1,
+   touchpad_mass = 50,
    touchpad_tap_click = 1,
-   touchpad_disable_typing = 1,
    touchpad_speed = 50,
-   touchpad_accel = 1,
 }
 
 local function load_conf(C, path)
@@ -31,8 +30,7 @@ local function save_and_apply(C, dir, path, cfg)
    local keys = {
       "mouse_natural_scroll", "mouse_speed", "mouse_accel",
       "touchpad_natural_scroll", "touchpad_scroll_speed",
-      "touchpad_tap_click", "touchpad_disable_typing",
-      "touchpad_speed", "touchpad_accel",
+      "touchpad_momentum", "touchpad_mass", "touchpad_tap_click", "touchpad_speed",
    }
    local lines = { "# GoboRefined input settings (managed by Settings > Devices > Input)" }
    for _, k in ipairs(keys) do
@@ -55,9 +53,8 @@ function P.build(C)
    local loading = false
 
    local outer, box = C.page("Input",
-      "Configure scroll direction, scroll speed, tapping, and pointer feel for connected devices. Saved for your account.")
+      "Configure scroll direction, scroll speed, momentum (glide mass), and pointer feel for connected devices. Saved for your account.")
 
-   -- Detected pointer devices summary (updated dynamically by refresh_devices)
    local det_lbl = C.text("", "dim-label")
    box:pack_start(det_lbl, false, false, 0)
 
@@ -108,7 +105,7 @@ function P.build(C)
       return wrap, sc, val_lbl
    end
 
-   -- Mouse section (shown only when a mouse is connected) ----------------------------------
+   -- Mouse section (shown only when a mouse is connected)
    local mouse_box = Gtk.Box { orientation = Gtk.Orientation.VERTICAL, spacing = 4 }
    mouse_box:pack_start(C.text("Mouse", "gobo-heading"), false, false, 6)
    local r_m_nat, sw_m_nat = make_switch_row(
@@ -133,7 +130,7 @@ function P.build(C)
    mouse_box.no_show_all = true
    box:pack_start(mouse_box, false, false, 0)
 
-   -- Touchpad section (shown only when a touchpad is connected) ----------------------------
+   -- Touchpad section (shown only when a touchpad is connected)
    local pad_box = Gtk.Box { orientation = Gtk.Orientation.VERTICAL, spacing = 4 }
    pad_box:pack_start(C.text("Touchpad", "gobo-heading"), false, false, 10)
    local r_t_nat, sw_t_nat = make_switch_row(
@@ -142,42 +139,44 @@ function P.build(C)
       "touchpad_natural_scroll"
    )
    local r_t_scrl, sc_t_scrl, lbl_t_scrl = make_slider_row(
-      "Scroll speed",
+      "Scroll speed (accelerated scrolling)",
       "Controls how fast two-finger scrolling moves across the page.",
       "touchpad_scroll_speed", "Gentle", "Fast"
    )
+   local r_t_mass, sc_t_mass, lbl_t_mass = make_slider_row(
+      "Scroll mass (glide weight)",
+      "Higher mass lowers friction so a quick flick glides smoothly further before stopping.",
+      "touchpad_mass", "Light", "Heavy"
+   )
+   local r_t_mom, sw_t_mom = make_switch_row(
+      "Scroll momentum (coasting)",
+      "Keep scrolling smoothly with inertia after lifting your fingers from a fast swipe.",
+      "touchpad_momentum",
+      function(on) r_t_mass.sensitive = on end
+   )
+   r_t_mass.sensitive = (cfg.touchpad_momentum == 1)
+
    local r_t_tap, sw_t_tap = make_switch_row(
       "Tap to click",
       "One finger = left click, two fingers = right click, three fingers = middle click.",
       "touchpad_tap_click"
    )
-   local r_t_dwt, sw_t_dwt = make_switch_row(
-      "Disable while typing",
-      "Ignores accidental palm brushes on the touchpad while you type.",
-      "touchpad_disable_typing"
-   )
    local r_t_spd, sc_t_spd, lbl_t_spd = make_slider_row(
       "Pointer speed",
-      "Adjusts how fast the cursor moves with the touchpad.",
+      "Adjusts cursor speed and acceleration on the touchpad.",
       "touchpad_speed", "Slow", "Fast"
-   )
-   local r_t_acc, sw_t_acc = make_switch_row(
-      "Pointer acceleration",
-      "Faster finger swipes cover more screen distance; turn off for a flat 1:1 response.",
-      "touchpad_accel"
    )
 
    pad_box:pack_start(r_t_nat, false, false, 0)
    pad_box:pack_start(r_t_scrl, false, false, 0)
+   pad_box:pack_start(r_t_mom, false, false, 0)
+   pad_box:pack_start(r_t_mass, false, false, 0)
    pad_box:pack_start(r_t_tap, false, false, 0)
-   pad_box:pack_start(r_t_dwt, false, false, 0)
    pad_box:pack_start(r_t_spd, false, false, 0)
-   pad_box:pack_start(r_t_acc, false, false, 0)
    pad_box:show_all()
    pad_box.no_show_all = true
    box:pack_start(pad_box, false, false, 0)
 
-   -- Empty state (shown only if neither mouse nor touchpad is detected) --------------------
    local empty_box = Gtk.Box { orientation = Gtk.Orientation.VERTICAL, spacing = 4, margin_top = 8 }
    empty_box:pack_start(C.text("No mouse or touchpad is currently detected. Connect a device and click Refresh devices.", "dim-label"), false, false, 0)
    empty_box:show_all()
@@ -204,10 +203,7 @@ function P.build(C)
 
    refresh_devices()
 
-   -- Action buttons ------------------------------------------------------------------------
-   local refresh_btn = C.button("Refresh devices", function()
-      refresh_devices()
-   end)
+   local refresh_btn = C.button("Refresh devices", function() refresh_devices() end)
    local reset_btn = C.button("Reset to defaults", function()
       loading = true
       for k, v in pairs(DEFAULTS) do cfg[k] = v end
@@ -216,10 +212,11 @@ function P.build(C)
       sw_m_acc.active = (cfg.mouse_accel == 1)
       sw_t_nat.active = (cfg.touchpad_natural_scroll == 1)
       sc_t_scrl:set_value(cfg.touchpad_scroll_speed); lbl_t_scrl.label = cfg.touchpad_scroll_speed .. "%"
+      sw_t_mom.active = (cfg.touchpad_momentum == 1)
+      sc_t_mass:set_value(cfg.touchpad_mass); lbl_t_mass.label = cfg.touchpad_mass .. "%"
+      r_t_mass.sensitive = sw_t_mom.active
       sw_t_tap.active = (cfg.touchpad_tap_click == 1)
-      sw_t_dwt.active = (cfg.touchpad_disable_typing == 1)
       sc_t_spd:set_value(cfg.touchpad_speed); lbl_t_spd.label = cfg.touchpad_speed .. "%"
-      sw_t_acc.active = (cfg.touchpad_accel == 1)
       loading = false
       apply()
    end)

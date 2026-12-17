@@ -329,11 +329,3 @@ elogind         3.1.6         jinja2-3.1.6-py3-none-any.whl                85ece
 elogind         255.27        elogind-255.27.tar.gz                        1ef0dffaad77e8d8ded047895fc5e60b7ab5cf7137d356cebd821cc5a0d566c9  LGPL-2.1-or-later    https://github.com/elogind/elogind/archive/refs/tags/v255.27.tar.gz
 polkit          128           polkit-128.tar.gz                            6edb06bf1448e49e428f9597a97af6a05d62146dd0b58f86eeaebcee3f5ecfaa  LGPL-2.0-or-later    https://github.com/polkit-org/polkit/archive/refs/tags/128.tar.gz
 polkit-gnome    0.105         polkit-gnome-0.105.tar.xz                    1784494963b8bf9a00eedc6cd3a2868fb123b8a5e516e66c5eda48df17ab9369  LGPL-2.0-or-later    https://download.gnome.org/sources/polkit-gnome/0.105/polkit-gnome-0.105.tar.xz
-# 0.13.8 (downloaded 2026-12-16): X.Org libinput driver (replaces legacy synaptics/evdev for modern 1:1 touchpad & mouse input).
-# libevdev 1.13.7 and libinput 1.32.0 are already pinned above (cage).
-xf86-input-libinput 1.5.0     xf86-input-libinput-1.5.0.tar.xz             2524c35f196554ea11aef3bba1cf324759454e1d49f98ac026ace2f6003580e6  MIT                  https://xorg.freedesktop.org/archive/individual/driver/xf86-input-libinput-1.5.0.tar.xz
-# 0.14.01 (downloaded 2026-12-17): Optional Wayland Preview session (labwc 0.20.0 + swaybg 1.2.2 + gtk-layer-shell 0.10.1).
-# wlroots 0.20.2, wayland-protocols 1.50, libxkbcommon 1.13.2, libdisplay-info 0.3.0, seatd 0.9.3, hwdata 0.413 are already pinned above.
-gtk-layer-shell 0.10.1        gtk-layer-shell-0.10.1.tar.gz                88c3a3e0a5300532f3d368d5df64838a87f1fb85273f22d41df0a6b8d0ec59c6  LGPL-3.0-or-later    https://github.com/wmww/gtk-layer-shell/archive/refs/tags/v0.10.1.tar.gz
-swaybg          1.2.2         swaybg-1.2.2.tar.gz                          94e5c06a765d969e554b0f321f9cdf9c283a3fdaf70ad4e3d28163b21bd4d240  MIT                  https://github.com/swaywm/swaybg/archive/refs/tags/v1.2.2.tar.gz
-labwc           0.20.0        labwc-0.20.0.tar.gz                          3e0b7cfd8e371ed4826f2d5467749edc7f9d6c06491dd943a55ed1c0b49a369a  GPL-2.0-only         https://github.com/labwc/labwc/archive/refs/tags/0.20.0.tar.gz
