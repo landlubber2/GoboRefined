@@ -87,13 +87,17 @@ LAST_STEP=libva-utils
 # the X11 backend (two-monitor window mode). Also not in the image yet (Android test kit 2).
 # 0.13.3: Liberation fonts, Intel's VA-API driver iHD (+ GmmLib), Polkit with Duktape and Elogind (session tracking
 # only) and the polkit-gnome password window; all into the image (EXTRA2 in spin/build-iso.sh).
+# 0.13.8: system-wide libevdev 1.13.7, libinput 1.32.0 and xf86-input-libinput 1.5.0 (replaces legacy synaptics/evdev).
+# 0.14.01: optional Wayland Preview session (wayland-protocols, GTK 3 Wayland backend, gtk-layer-shell, swaybg, labwc 0.20.0).
 STEPS2="llvm cmake python ninja meson pymods spirv-tools spirv-translator glslang vulkan libdrm libglvnd rust mesa mesa-demos cryptsetup
         zlib expat libwebp freetype openssl11 openssl sudo curl openssh wpa-supplicant nettle libtasn1 gnutls wget git
         dnsmasq2 libpng libjpeg-turbo tiff libxml2 sqlite libarchive p11-kit pcre2 dbus glib atk harfbuzz gdk-pixbuf gtk3 bluez
         xorgproto libxcvt pixman xorg-server xf86-input-evdev xf86-input-synaptics xf86-video-fbdev xf86-video-vesa python313
         wayland gsettings-desktop-schemas gvfs libfm2 pcmanfm2 alsa-lib alsa-ucm-conf alsa-utils pulseaudio unbound hostapd-lab
-        seatd cage lxc waydroid liberation-fonts gmmlib intel-media-driver duktape elogind polkit polkit-gnome"
-LAST_STEP2=polkit-gnome
+        seatd cage lxc waydroid liberation-fonts gmmlib intel-media-driver duktape elogind polkit polkit-gnome
+        libevdev2 libinput xf86-input-libinput
+        wayland-protocols gtk3-wayland gtk-layer-shell swaybg labwc"
+LAST_STEP2=labwc
 STAGE2_SETUP=1   # change when the way the stage-2 root is made changes (remakes it)
 
 say() { echo "== $*"; }

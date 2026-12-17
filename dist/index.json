@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "generated": "2026-12-10T13:02:30Z",
+  "generated": "2026-12-15T13:11:14Z",
   "system": {
-    "version": "0.13.6",
-    "released": "2026-12-10",
-    "update_url": "https://files.goborefined.org/0.13.6/GoboRefined-0.13.6.update",
-    "update_sha256": "b27b72473e27723dc896cfc9121bc8f8d3569b274cbdbd697367c052844ba8ce",
-    "update_bytes": 2738036736,
-    "iso_url": "https://files.goborefined.org/0.13.6/GoboRefined-0.13.6.iso",
-    "iso_sha256": "7520e60615fbb1d70cc1e1583b86dc6c99d45754bf3dd535f2621db50e1f514e",
+    "version": "0.13.7",
+    "released": "2026-12-15",
+    "update_url": "https://files.goborefined.org/0.13.7/GoboRefined-0.13.7.update",
+    "update_sha256": "10d0440afe0ac91f6ea74be5a000e6ff99c2ea09b137a90a3521e64d05428864",
+    "update_bytes": 2738040832,
+    "iso_url": "https://files.goborefined.org/0.13.7/GoboRefined-0.13.7.iso",
+    "iso_sha256": "23088a1cb74e037eca170c324eceb0ec1261a0eccc0134094cdb567a84fe4107",
     "iso_bytes": 2830827520,
-    "notes": "Menu-open screenshot fix (Print and Win+Shift+S), built-in screen recording in the Win+Shift+S card, and disk sync after app installs."
+    "notes": "Pre-install app compatibility checks (architecture, OS, glibc, missing libraries) with Show/Copy/Save log, friendly dialogs for .deb/.rpm/.exe/.dmg, low disk space guards, and broken 0-byte package recovery."
   },
   "kernel": {
     "series": "6.12",

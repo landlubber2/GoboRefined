@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# gobo-wayland (GoboRefined 0.14.01): launches the optional Wayland Preview desktop
+# (labwc 0.20.0 + swaybg + gobo-wayland-bar) on VT 8 via seatd, leaving X11 (F7) untouched.
+# Closing Wayland ("Exit to X11" button or labwc --exit) returns cleanly to VT 7.
+set -u
+
+USER_NAME="${USER:-$(id -un)}"
+USER_HOME="${HOME:-/Users/$USER_NAME}"
+CAGE_HELPER="/Programs/GoboSpin/Current/share/gobo-android/bin/gobo-cage-helper"
+LABWC_DIR="$USER_HOME/.config/labwc"
+INPUT_CONF="$USER_HOME/.config/goborefined/input.conf"
+RT_DIR="/tmp/gobo-wayland-$USER_NAME"
+
+# Read per-user input preferences from Settings > Devices > Input
+touchpad_natural_scroll=0
+touchpad_tap_click=1
+touchpad_disable_typing=1
+touchpad_speed=50
+touchpad_accel=1
+touchpad_scroll_speed=50
+mouse_natural_scroll=0
+mouse_speed=50
+mouse_accel=1
+
+if [ -r "$INPUT_CONF" ]; then
+   while IFS='=' read -r k v || [ -n "${k:-}" ]; do
+      case "$k" in
+         ''|\#*) continue ;;
+         mouse_natural_scroll|mouse_speed|mouse_accel|\
+         touchpad_natural_scroll|touchpad_scroll_speed|\
+         touchpad_tap_click|touchpad_disable_typing|touchpad_speed|touchpad_accel)
+            [[ "$v" =~ ^[0-9]+$ ]] && eval "$k=$v" ;;
+      esac
+   done < "$INPUT_CONF"
+fi
+
+yn() { [ "$1" = "1" ] && echo "yes" || echo "no"; }
+accel_prof() { [ "$1" = "1" ] && echo "adaptive" || echo "flat"; }
+ptr_spd() { awk -v s="$1" 'BEGIN { if (s<0) s=0; if (s>100) s=100; printf "%.2f", ((s-50.0)/50.0)*0.85 }'; }
+scrl_fac() { awk -v s="$1" 'BEGIN { if (s<0) s=0; if (s>100) s=100; printf "%.2f", 0.40 + (s/100.0)*1.20 }'; }
+
+mkdir -p "$LABWC_DIR" "$RT_DIR"
+chmod 700 "$RT_DIR"
+
+# Generate labwc rc.xml synced with Settings > Devices > Input
+cat > "$LABWC_DIR/rc.xml" <<EOF
+<?xml version="1.0"?>
+<labwc_config>
+  <theme>
+    <name>Gobo11</name>
+    <cornerRadius>8</cornerRadius>
+    <font name="Inter" size="10" />
+  </theme>
+  <libinput>
+    <device category="touchpad">
+      <naturalScroll>$(yn "$touchpad_natural_scroll")</naturalScroll>
+      <tap>$(yn "$touchpad_tap_click")</tap>
+      <disableWhileTyping>$(yn "$touchpad_disable_typing")</disableWhileTyping>
+      <pointerSpeed>$(ptr_spd "$touchpad_speed")</pointerSpeed>
+      <accelProfile>$(accel_prof "$touchpad_accel")</accelProfile>
+      <scrollFactor>$(scrl_fac "$touchpad_scroll_speed")</scrollFactor>
+    </device>
+    <device category="non-touch">
+      <naturalScroll>$(yn "$mouse_natural_scroll")</naturalScroll>
+      <pointerSpeed>$(ptr_spd "$mouse_speed")</pointerSpeed>
+      <accelProfile>$(accel_prof "$mouse_accel")</accelProfile>
+    </device>
+  </libinput>
+  <keyboard>
+    <default />
+    <keybind key="A-Tab"><action name="NextWindow" /></keybind>
+    <keybind key="A-F4"><action name="Close" /></keybind>
+    <keybind key="W-q"><action name="Close" /></keybind>
+    <keybind key="W-e"><action name="Execute" command="pcmanfm" /></keybind>
+  </keyboard>
+</labwc_config>
+EOF
+
+# Find wallpaper (same Gobo11 wallpaper used on X11)
+WP="/Programs/GoboSpin/Current/share/gobo11/wallpapers/waves-dark.png"
+[ -f "$WP" ] || WP=$(find /Programs/GoboSpin/Current/share/gobo11 -name '*.png' -o -name '*.jpg' 2>/dev/null | head -n 1 || true)
+
+cat > "$LABWC_DIR/autostart" <<EOF
+#!/bin/sh
+if [ -f "$WP" ]; then
+   swaybg -i "$WP" -m fill >/dev/null 2>&1 &
+else
+   swaybg -c '#0b1630' >/dev/null 2>&1 &
+fi
+/System/Index/bin/gobo-wayland-bar >/dev/null 2>&1 &
+EOF
+chmod 755 "$LABWC_DIR/autostart"
+
+# Start seatd and launch labwc on VT 8
+if [ -x "$CAGE_HELPER" ]; then
+   sudo -n "$CAGE_HELPER" seatd-start "$USER_NAME" 2>/dev/null || sudo "$CAGE_HELPER" seatd-start "$USER_NAME"
+fi
+
+PRELOAD=""
+[ -f /System/Index/lib/gobo-udev-dev.so ] && PRELOAD="/System/Index/lib/gobo-udev-dev.so"
+
+sudo openvt -c 8 -s -f -w -- runuser -u "$USER_NAME" -- env -i \
+   HOME="$USER_HOME" USER="$USER_NAME" LOGNAME="$USER_NAME" \
+   PATH="/System/Index/bin:/bin:/usr/bin" \
+   XDG_RUNTIME_DIR="$RT_DIR" \
+   XDG_SESSION_TYPE="wayland" \
+   XDG_CURRENT_DESKTOP="labwc:wlroots" \
+   GDK_BACKEND="wayland" \
+   MOZ_ENABLE_WAYLAND="1" \
+   ELECTRON_OZONE_PLATFORM_HINT="wayland" \
+   DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+   LIBSEAT_BACKEND="seatd" \
+   WLR_BACKENDS="drm,libinput" \
+   LD_PRELOAD="$PRELOAD" \
+   /System/Index/bin/labwc > "$RT_DIR/labwc.log" 2>&1
+
+sudo chvt 7 2>/dev/null || true

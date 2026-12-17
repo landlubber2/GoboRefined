@@ -3687,6 +3687,255 @@ polkit-gnome)
    ! ldd $A | grep -q 'not found' || { ldd $A; exit 1; }
    du -sh $P
    ;;
+libevdev2)
+   # 0.13.8: system-wide libevdev 1.13.7 (replaces stock 1.9.0; required by system libinput 1.32.0).
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=1.13.7 P=/Programs/LibEvdev/1.13.7
+   old=$(ls -d /Programs/LibEvdev/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   unpack libevdev-$V.tar.xz libevdev-$V
+   rm -rf $P $WORK/dest
+   s2run /Data/Build/libevdev2-configure.log meson setup build --prefix=/usr --libdir=lib --buildtype=release \
+      -Dtests=disabled -Dtools=disabled -Ddocumentation=disabled -Dc_link_args=-fuse-ld=bfd
+   s2run /Data/Build/libevdev2-build.log ninja -C build -j$(nproc)
+   s2run /Data/Build/libevdev2-install.log env DESTDIR=$WORK/dest ninja -C build install
+   mkdir -p /Programs/LibEvdev
+   mv $WORK/dest/usr $P
+   mkdir -p $P/doc && install -m 644 COPYING $P/doc/
+   stage2_resources LibEvdev $V "Wrapper library for evdev input devices" "MIT" https://www.freedesktop.org/wiki/Software/libevdev/ \
+      https://www.freedesktop.org/software/libevdev/libevdev-$V.tar.xz Glibc
+   echo "built in stage 2 (0.13.8); in the image" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/LibEvdev/Current
+   SymlinkProgram LibEvdev $V | tail -n 1
+   [ -e $P/lib/libevdev.so.2 ] && [ "$(pkg-config --modversion libevdev)" = "$V" ] || { ls -la $P/lib; exit 1; }
+   du -sh $P
+   ;;
+libinput)
+   # 0.13.8: system-wide libinput 1.32.0 (for xf86-input-libinput; Cage keeps its own private copy untouched).
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=1.32.0 P=/Programs/LibInput/1.32.0
+   old=$(ls -d /Programs/LibInput/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   unpack libinput-$V.tar.gz libinput-$V
+   rm -rf $P $WORK/dest
+   s2run /Data/Build/libinput-configure.log meson setup build --prefix=/usr --libdir=lib --libexecdir=lib --buildtype=release \
+      -Dlibwacom=false -Dlua-plugins=disabled -Ddebug-gui=false -Dtests=false -Dinstall-tests=false \
+      -Ddocumentation=false -Dzshcompletiondir=no -Dudev-dir=/usr/lib/udev -Dmtdev=true \
+      -Dc_link_args=-fuse-ld=bfd
+   s2run /Data/Build/libinput-build.log ninja -C build -j$(nproc)
+   s2run /Data/Build/libinput-install.log env DESTDIR=$WORK/dest ninja -C build install
+   mkdir -p /Programs/LibInput
+   mv $WORK/dest/usr $P
+   mkdir -p $P/doc && install -m 644 COPYING $P/doc/
+   stage2_resources LibInput $V "Modern input device library for mice, touchpads, and keyboards" "MIT" \
+      https://wayland.freedesktop.org/libinput/doc/latest/ \
+      https://gitlab.freedesktop.org/libinput/libinput/-/archive/$V/libinput-$V.tar.gz Glibc LibEvdev Mtdev Eudev
+   echo "built in stage 2 (0.13.8); in the image" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/LibInput/Current
+   SymlinkProgram LibInput $V | tail -n 1
+   [ -e $P/lib/libinput.so.10 ] && [ "$(pkg-config --modversion libinput)" = "$V" ] || { ls -la $P/lib; exit 1; }
+   ! ldd $P/lib/libinput.so.10 | grep -q 'not found' || { ldd $P/lib/libinput.so.10; exit 1; }
+   du -sh $P
+   ;;
+xf86-input-libinput)
+   # 0.13.8: X.Org libinput driver (replaces legacy synaptics/evdev for modern 1:1 touchpad & mouse input).
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   export LDFLAGS="-fuse-ld=bfd"
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=1.5.0 P=/Programs/XF86-Input-LibInput/1.5.0
+   old=$(ls -d /Programs/XF86-Input-LibInput/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   unpack xf86-input-libinput-$V.tar.xz xf86-input-libinput-$V
+   rm -rf $P $WORK/dest
+   s2run /Data/Build/xlibinput-configure.log ./configure --prefix=/usr --libdir=/usr/lib \
+      --with-sdkdir=/usr/include/xorg --with-xorg-module-dir=/usr/lib/xorg/modules \
+      --with-xorg-conf-dir=/usr/share/X11/xorg.conf.d
+   s2run /Data/Build/xlibinput-build.log make -j$(nproc)
+   s2run /Data/Build/xlibinput-install.log make install DESTDIR=$WORK/dest
+   mkdir -p /Programs/XF86-Input-LibInput
+   mv $WORK/dest/usr $P
+   mkdir -p $P/doc && install -m 644 COPYING $P/doc/
+   stage2_resources XF86-Input-LibInput $V "X.Org libinput input driver (mice, touchpads, keyboards)" "MIT" https://www.x.org/ \
+      https://xorg.freedesktop.org/archive/individual/driver/xf86-input-libinput-$V.tar.xz Xorg-Server LibInput
+   echo "built in stage 2 (0.13.8); in the image" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/XF86-Input-LibInput/Current
+   SymlinkProgram XF86-Input-LibInput $V | tail -n 1
+   [ -e $P/lib/xorg/modules/input/libinput_drv.so ] && [ -e $P/share/X11/xorg.conf.d/40-libinput.conf ] || { ls -la $P/lib/xorg/modules/input; exit 1; }
+   ldd $P/lib/xorg/modules/input/libinput_drv.so | grep -q 'libinput\.so\.10' || { ldd $P/lib/xorg/modules/input/libinput_drv.so; exit 1; }
+   du -sh $P
+   ;;
+wayland-protocols)
+   # 0.14.01: build-time XML protocol definitions for GTK 3 Wayland backend, gtk-layer-shell, swaybg, and labwc.
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=1.50 P=/Programs/Wayland-Protocols/1.50
+   old=$(ls -d /Programs/Wayland-Protocols/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   unpack wayland-protocols-$V.tar.xz wayland-protocols-$V
+   rm -rf $P $WORK/dest
+   s2run /Data/Build/wp-configure.log meson setup build --prefix=/usr --buildtype=release -Dtests=false
+   s2run /Data/Build/wp-install.log env DESTDIR=$WORK/dest ninja -C build install
+   mkdir -p /Programs/Wayland-Protocols
+   mv $WORK/dest/usr $P
+   mkdir -p $P/doc && install -m 644 COPYING $P/doc/
+   stage2_resources Wayland-Protocols $V "Wayland protocol XML specifications (build-time)" "MIT" \
+      https://wayland.freedesktop.org/ https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/$V/downloads/wayland-protocols-$V.tar.xz
+   echo "built in stage 2 (0.14.01); build root only" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/Wayland-Protocols/Current
+   SymlinkProgram Wayland-Protocols $V | tail -n 1
+   [ "$(pkg-config --modversion wayland-protocols)" = "$V" ] || { pkg-config --modversion wayland-protocols; exit 1; }
+   ;;
+gtk3-wayland)
+   # 0.14.01: rebuild Stage-2 GTK+ 3.24.52 with BOTH X11 and Wayland backends enabled so Chrome, Firefox,
+   # Settings, PCManFM, and gobo-wayland-bar run natively on Wayland while X11 stays 100% identical.
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   export LDFLAGS="-fuse-ld=bfd"
+   export PKG_CONFIG_PATH="/System/Index/lib/pkgconfig:/System/Index/share/pkgconfig"
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=3.24.52 P=/Programs/GTK+/3.24.52
+   unpack gtk-$V.tar.bz2 gtk-$V
+   rm -rf $WORK/dest
+   s2run /Data/Build/gtk3-wl-configure.log meson setup build --prefix=/usr --libdir=lib --sysconfdir=/System/Settings --buildtype=release \
+      -Dx11_backend=true -Dwayland_backend=true -Dbroadway_backend=false -Dintrospection=false \
+      -Ddemos=false -Dexamples=false -Dtests=false -Dinstalled_tests=false -Dgtk_doc=false -Dman=false \
+      -Dcolord=no -Dtracker3=false -Dcloudproviders=false -Dc_link_args=-fuse-ld=bfd
+   s2run /Data/Build/gtk3-wl-build.log ninja -C build -j$(nproc)
+   s2run /Data/Build/gtk3-wl-install.log env DESTDIR=$WORK/dest ninja -C build install
+   rm -rf $P
+   mv $WORK/dest/usr $P
+   rm -f $P/share/glib-2.0/schemas/gschemas.compiled
+   mkdir -p $P/doc && install -m 644 COPYING $P/doc/
+   stage2_resources GTK+ $V "Multi-platform toolkit for creating graphical user interfaces (GTK 3, X11 + Wayland)" "LGPL-2.0-or-later" \
+      https://www.gtk.org/ https://gitlab.gnome.org/GNOME/gtk/-/archive/$V/gtk-$V.tar.bz2 Glibc GLib ATK GDK-Pixbuf Pango Cairo LibEpoxy Wayland
+   printf 'export GTK_PATH=$goboLibraries/gtk-3.0\n' > $P/Resources/Environment
+   echo "built in stage 2 (0.14.01, X11 + Wayland); in the image" > $P/Resources/GoboRefinedStage
+   ln -sfn $V /Programs/GTK+/Current
+   SymlinkProgram GTK+ $V | tail -n 1
+   ldd $P/lib/libgdk-3.so.0 | grep -q 'libX11\.so\.6' && ldd $P/lib/libgdk-3.so.0 | grep -q 'libwayland-client\.so\.0' || { ldd $P/lib/libgdk-3.so.0; exit 1; }
+   ! ldd $P/lib/libgdk-3.so.0 | grep -q 'not found' || { ldd $P/lib/libgdk-3.so.0; exit 1; }
+   ;;
+gtk-layer-shell)
+   # 0.14.01: Wayland Layer Shell library for GTK 3 (powers gobo-wayland-bar).
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   export LDFLAGS="-fuse-ld=bfd"
+   export PKG_CONFIG_PATH="/System/Index/lib/pkgconfig:/System/Index/share/pkgconfig"
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=0.10.1 P=/Programs/GTK-Layer-Shell/0.10.1
+   old=$(ls -d /Programs/GTK-Layer-Shell/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   unpack gtk-layer-shell-$V.tar.gz gtk-layer-shell-$V
+   rm -rf $P $WORK/dest
+   s2run /Data/Build/gls-configure.log meson setup build --prefix=/usr --libdir=lib --buildtype=release \
+      -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false -Dc_link_args=-fuse-ld=bfd
+   s2run /Data/Build/gls-build.log ninja -C build -j$(nproc)
+   s2run /Data/Build/gls-install.log env DESTDIR=$WORK/dest ninja -C build install
+   mkdir -p /Programs/GTK-Layer-Shell
+   mv $WORK/dest/usr $P
+   mkdir -p $P/doc && install -m 644 LICENSE_MIT.txt $P/doc/ 2>/dev/null || true
+   stage2_resources GTK-Layer-Shell $V "Wayland wlr-layer-shell library for GTK 3 panels" "LGPL-3.0-or-later" \
+      https://github.com/wmww/gtk-layer-shell https://github.com/wmww/gtk-layer-shell/archive/refs/tags/v$V.tar.gz GTK+ Wayland
+   echo "built in stage 2 (0.14.01); in the image" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/GTK-Layer-Shell/Current
+   SymlinkProgram GTK-Layer-Shell $V | tail -n 1
+   [ -e $P/lib/libgtk-layer-shell.so.0 ] && pkg-config --exists gtk-layer-shell-0 || { ls -la $P/lib; exit 1; }
+   ! ldd $P/lib/libgtk-layer-shell.so.0 | grep -q 'not found' || { ldd $P/lib/libgtk-layer-shell.so.0; exit 1; }
+   ;;
+swaybg)
+   # 0.14.01: lightweight Wayland wallpaper daemon for the optional Wayland Preview session.
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   export LDFLAGS="-fuse-ld=bfd"
+   export PKG_CONFIG_PATH="/System/Index/lib/pkgconfig:/System/Index/share/pkgconfig"
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=1.2.2 P=/Programs/Swaybg/1.2.2
+   old=$(ls -d /Programs/Swaybg/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   unpack swaybg-$V.tar.gz swaybg-$V
+   rm -rf $P $WORK/dest
+   s2run /Data/Build/swaybg-configure.log meson setup build --prefix=/usr --libdir=lib --buildtype=release \
+      -Dgdk-pixbuf=enabled -Dman-pages=disabled -Dc_link_args=-fuse-ld=bfd
+   s2run /Data/Build/swaybg-build.log ninja -C build -j$(nproc)
+   s2run /Data/Build/swaybg-install.log env DESTDIR=$WORK/dest ninja -C build install
+   mkdir -p /Programs/Swaybg
+   mv $WORK/dest/usr $P
+   mkdir -p $P/doc && install -m 644 LICENSE $P/doc/
+   stage2_resources Swaybg $V "Wallpaper tool for Wayland compositors" "MIT" \
+      https://github.com/swaywm/swaybg https://github.com/swaywm/swaybg/archive/refs/tags/v$V.tar.gz Wayland Cairo GDK-Pixbuf
+   echo "built in stage 2 (0.14.01); in the image" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/Swaybg/Current
+   SymlinkProgram Swaybg $V | tail -n 1
+   [ -x $P/bin/swaybg ] && ! ldd $P/bin/swaybg | grep -q 'not found' || { ldd $P/bin/swaybg; exit 1; }
+   ;;
+labwc)
+   # 0.14.01: lightweight wlroots-0.20 stacking Wayland compositor for the optional Wayland Preview session.
+   # Keeps private copies of wlroots-0.20, libxkbcommon 1.13.2, libdisplay-info 0.3.0, and libseat in
+   # $P/lib/private ($ORIGIN rpath) so X11/Awesome keeps stock libxkbcommon 0.10.0 untouched.
+   . $SPIN/stage2-lib.sh
+   stage2_check
+   s2run() { local log=$1; shift; "$@" > "$log" 2>&1 || { grep -m 10 -B 2 -A 4 -E 'error|Error|ERROR' "$log" | head -n 60; tail -n 30 "$log"; exit 1; }; }
+   V=0.20.0 P=/Programs/LabWC/0.20.0 L=$P/lib/private T=$WORK/tools
+   old=$(ls -d /Programs/LabWC/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
+   rm -rf $P $T && mkdir -p $P/bin $L $T
+   # Build-time tools: bison 3.8.2 (for libxkbcommon 1.13) and hwdata 0.413 (for libdisplay-info)
+   unpack bison-3.8.2.tar.xz bison-3.8.2
+   s2run /Data/Build/labwc-bison-configure.log ./configure --prefix=$T --disable-nls LDFLAGS="-fuse-ld=bfd"
+   s2run /Data/Build/labwc-bison-build.log make -j$(nproc)
+   s2run /Data/Build/labwc-bison-install.log make install
+   export PATH="$T/bin:$PATH"
+   unpack hwdata-0.413.tar.gz hwdata-0.413
+   s2run /Data/Build/labwc-hwdata-configure.log ./configure --prefix=$T --datadir=$T/share
+   s2run /Data/Build/labwc-hwdata-install.log make install
+   export PKG_CONFIG_PATH="$L/pkgconfig:$T/share/pkgconfig:/System/Index/lib/pkgconfig:/System/Index/share/pkgconfig"
+   mpriv() {
+      local name=$1; shift
+      s2run /Data/Build/labwc-$name-configure.log meson setup build --prefix=$P --libdir=lib/private \
+         --includedir=$T/include --buildtype=release -Dc_link_args="-fuse-ld=bfd -Wl,-rpath,\$ORIGIN -L$L" "$@"
+      s2run /Data/Build/labwc-$name-build.log ninja -C build -j$(nproc)
+      s2run /Data/Build/labwc-$name-install.log ninja -C build install
+   }
+   # Private seatd/libseat, libxkbcommon, libdisplay-info, wlroots-0.20
+   unpack seatd-0.9.3.tar.gz seatd-0.9.3
+   mpriv libseat -Dlibseat-seatd=enabled -Dlibseat-builtin=enabled -Dlibseat-logind=disabled -Dserver=disabled -Dexamples=disabled -Dman-pages=disabled
+   XKBROOT=$(pkg-config --variable=xkb_base xkeyboard-config)
+   XLOCALE=/System/Index/share/X11/locale
+   unpack libxkbcommon-1.13.2.tar.gz libxkbcommon-xkbcommon-1.13.2
+   mpriv xkbcommon -Denable-x11=false -Denable-xkbregistry=false -Denable-tools=false -Denable-docs=false \
+      -Denable-wayland=false -Denable-bash-completion=false -Dxkb-config-root=$XKBROOT -Dx-locale-root=$XLOCALE
+   unpack libdisplay-info-0.3.0.tar.xz libdisplay-info-0.3.0
+   mpriv libdisplay-info
+   unpack wlroots-0.20.2.tar.gz wlroots-0.20.2
+   mpriv wlroots -Dxwayland=disabled -Dxcb-errors=disabled -Dexamples=false -Drenderers=gles2 \
+      -Dbackends=drm,libinput -Dallocators=gbm -Dsession=enabled -Dcolor-management=disabled -Dlibliftoff=disabled
+   # Now build labwc itself (rpath $ORIGIN/../lib/private)
+   unpack labwc-$V.tar.gz labwc-$V
+   s2run /Data/Build/labwc-configure.log meson setup build --prefix=$P --libdir=lib --buildtype=release \
+      -Dman-pages=disabled -Dxwayland=disabled -Dsvg=disabled -Dicon=disabled -Dlabnag=disabled \
+      -Dnls=disabled -Dsystemd-session=disabled \
+      -Dc_args="-I$T/include" -Dc_link_args="-fuse-ld=bfd -Wl,-rpath,\$ORIGIN/../lib/private -L$L"
+   s2run /Data/Build/labwc-build.log ninja -C build -j$(nproc)
+   s2run /Data/Build/labwc-install.log ninja -C build install
+   # Build gobo-wayland-bar (GTK 3 + gtk-layer-shell bottom taskbar for Wayland Preview)
+   s2run /Data/Build/gobo-wayland-bar.log gcc -O2 -Wall -o $P/bin/gobo-wayland-bar $SPIN/wayland/gobo-wayland-bar.c \
+      $(pkg-config --cflags --libs gtk+-3.0 gtk-layer-shell-0) -Wl,-fuse-ld=bfd
+   rm -rf $L/pkgconfig $T
+   mkdir -p $P/doc && install -m 644 LICENSE $P/doc/
+   stage2_resources LabWC $V "Lightweight wlroots stacking Wayland window manager (Wayland Preview)" "GPL-2.0-only" \
+      https://labwc.github.io/ https://github.com/labwc/labwc/archive/refs/tags/$V.tar.gz Glibc Wayland LibInput Cairo Pango LibXML2 GLib Mesa GTK+ GTK-Layer-Shell
+   echo "built in stage 2 (0.14.01); in the image" > $P/Resources/GoboRefinedStage
+   for d in $old; do stage2_unlink $d; done
+   ln -sfn $V /Programs/LabWC/Current
+   SymlinkProgram LabWC $V | tail -n 1
+   [ -x $P/bin/labwc ] && [ -x $P/bin/gobo-wayland-bar ] && ! ldd $P/bin/labwc | grep -q 'not found' && ! ldd $P/bin/gobo-wayland-bar | grep -q 'not found' || { ldd $P/bin/labwc $P/bin/gobo-wayland-bar; exit 1; }
+   du -sh $P
+   ;;
 *) echo "unknown step: $1"; exit 1 ;;
 esac
 echo "STEP-DONE $1"

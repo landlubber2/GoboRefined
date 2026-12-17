@@ -9,6 +9,8 @@ numlockx &
 xsetroot -solid '#0b1630' -cursor_name left_ptr
 # 0.11.6: Let Firefox / Mozilla apps use client-side decorations (tabs + window buttons in one row)
 export MOZ_GTK_TITLEBAR_DECORATION="${MOZ_GTK_TITLEBAR_DECORATION:-client}"
+# 0.14.01: Enable XInput2 smooth/kinetic touchpad scrolling & pinch-to-zoom in Firefox on X11
+export MOZ_USE_XINPUT2="${MOZ_USE_XINPUT2:-1}"
 
 # 0.10.5: an accessibility bus left on the X server by the login screen (root's, not reachable)
 # made programs wait 25 s for it (Electron apps' first window); the session starts its own

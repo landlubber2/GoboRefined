@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wayland Preview (F8)
+Comment=Test the optional Wayland desktop (labwc + native Wayland Chrome/Firefox) on screen 8
+Exec=urxvt -title "Starting Wayland Preview..." -e /System/Index/bin/gobo-wayland
+Icon=preferences-desktop-display
+Categories=System;
+Terminal=false

@@ -34,7 +34,7 @@ PROGRAMS_FROM=${PROGRAMS_FROM:-}
 PROGRAMS2_FROM=${PROGRAMS2_FROM:-$PROGRAMS_FROM}
 ISO=${ISO:-/dev/sr0}
 XORRISO=${XORRISO:-$B/xorriso-inst/bin/xorriso}
-VERSION=${VERSION:-0.13.6}
+VERSION=${VERSION:-0.14.01}
 SIGNING_KEY=${SIGNING_KEY:-/dev/shm/gobo-update-signing.pem}
 PUBKEY=${PUBKEY:-$REPO/spin/ab/update-signing.pub.pem}
 # GoboRefined = the spin's name (unofficial, based on GoboLinux 017.01). The volume label below must
@@ -70,10 +70,12 @@ cp -r "$REPO/spin/settings" settings
 cp -r "$REPO/spin/browser" browser
 cp -r "$REPO/spin/lanes" lanes
 cp -r "$REPO/spin/android" android   # 0.13.1: the Android pieces (make-kit.sh --system and the wrappers below)
+cp -r "$REPO/spin/wayland" wayland   # 0.14.01: optional Wayland Preview launcher & desktop entry
 rm -rf android/__pycache__
 bash -n gobo-install
+bash -n wayland/gobo-wayland
 bash -n browser/gobo-browser-update && bash -n lanes/gobo-lane && python3 -m py_compile browser/gobo-pgp-verify settings/gobo-drop-server && rm -rf browser/__pycache__ settings/__pycache__
-bash -n settings/gobo-app-check && bash -n settings/gobo-devices-scan && sh -n settings/gobo-devices && bash -n settings/gobo-settings-helper && bash -n settings/gobo-report && sh -n settings/gobo-settings && sh -n settings/gobo-askpass && sh -n settings/gobo-bt-agent && sh -n settings/gobo-sound-profile && sh -n settings/gobo-menu-editor && sh -n settings/gobo-appimage-install && sh -n settings/gobo-boost-run && sh -n settings/gobo-gpu-env && sh -n settings/gobo-install-app && bash -n settings/gobo-archive && sh -n settings/gobo-archive-gui && sh -n settings/gobo-lxdm-splash && sh -n settings/gobo-render-splashes && sh -n settings/gobo-drop && sh -n settings/gobo-autostart-run && bash -n settings/gobo-net && bash -n settings/gobo-net-enterprise && sh -n settings/gobo-portal-signin   # 0.12.0: + network
+bash -n settings/gobo-input-apply && bash -n settings/gobo-app-check && bash -n settings/gobo-devices-scan && sh -n settings/gobo-devices && bash -n settings/gobo-settings-helper && bash -n settings/gobo-report && sh -n settings/gobo-settings && sh -n settings/gobo-askpass && sh -n settings/gobo-bt-agent && sh -n settings/gobo-sound-profile && sh -n settings/gobo-menu-editor && sh -n settings/gobo-appimage-install && sh -n settings/gobo-boost-run && sh -n settings/gobo-gpu-env && sh -n settings/gobo-install-app && bash -n settings/gobo-archive && sh -n settings/gobo-archive-gui && sh -n settings/gobo-lxdm-splash && sh -n settings/gobo-render-splashes && sh -n settings/gobo-drop && sh -n settings/gobo-autostart-run && bash -n settings/gobo-net && bash -n settings/gobo-net-enterprise && sh -n settings/gobo-portal-signin   # 0.12.0: + network
 for f in settings/*.lua settings/pages/*.lua settings/gobo-portal-settings gobo11/awesome/spin/network.lua gobo11/awesome/spin/gobonet_menu.lua; do luac -p $f; done   # 0.12.0: + the taskbar's network files
 sh -n ab/gobo-system-disk && bash -n ab/gobo-update && bash -n ab/gobo-update-check && bash -n ab/gobo-make-system && bash -n ab/gobo-power-button && bash -n ab/gobo-sleep && bash -n ab/dracut/90goboab/module-setup.sh
 bash -n ab/gobo-firewall && sh -n gobo11/apply.sh   # 0.9.1
@@ -117,8 +119,12 @@ done
 # 0.11.6: + Stage-2 PCManFM (merged GtkHeaderBar menubar + flat GoboRefined _ [] x buttons)
 # 0.11.8: + the sound stack: ALSA-Lib, ALSA-UCM-Conf, ALSA-Utils 1.2.16, PulseAudio 17.0 (replace 1.2.2/1.2.1 and 13.0)
 # 0.13.3: + Liberation fonts, GmmLib + Intel-Media-Driver (VA-API iHD), Duktape + Elogind + Polkit + Polkit-Gnome (new programs)
+# 0.13.8: + LibEvdev 1.13.7, LibInput 1.32.0, XF86-Input-LibInput 1.5.0 (modern 1:1 touchpad & mouse input)
+# 0.14.01: + GTK-Layer-Shell 0.10.1, Swaybg 1.2.2, LabWC 0.20.0 (optional Wayland Preview session; GTK+ rebuilt with Wayland backend)
 EXTRA2="LibDRM LibGLVnd Mesa Vulkan-Loader Vulkan-Tools Mesa-Demos CryptSetup ZLib Expat LibWebP FreeType OpenSSL-Compat OpenSSL Sudo Curl OpenSSH WPA_Supplicant Nettle LibTasn1 GnuTLS Wget Git Dnsmasq LibPNG LibJPEG-Turbo TIFF LibXML2 SQLite LibArchive P11-Kit PCRE2 DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto LibXcvt Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python Wayland GSettings-Desktop-Schemas GVfs LibFM PCManFM ALSA-Lib ALSA-UCM-Conf ALSA-Utils PulseAudio Unbound
-       Liberation-Fonts GmmLib Intel-Media-Driver Duktape Elogind Polkit Polkit-Gnome"
+       Liberation-Fonts GmmLib Intel-Media-Driver Duktape Elogind Polkit Polkit-Gnome
+       LibEvdev LibInput XF86-Input-LibInput
+       GTK-Layer-Shell Swaybg LabWC"
 for prog in $EXTRA2
 do
    v=$(readlink "$PROGRAMS2_FROM/Programs/$prog/Current" 2> /dev/null || true)
@@ -248,10 +254,13 @@ install -m 644 "$PUBKEY" $P/1.0/share/gobo-update/update-signing.pub.pem
 install -m 644 ab/80-gobo-internal.rules $P/1.0/lib/udev/rules.d/
 # 0.8.3: Intel graphics on the modesetting driver, 0.8.4: also xe, amdgpu, radeon (gobo-make-system copies it into
 # /System/Settings/X11/xorg.conf.d of every system tree; the live image gets it below)
+install -m 755 wayland/gobo-wayland $P/1.0/bin/gobo-wayland
+mkdir -p $P/1.0/share/applications
+install -m 644 wayland/gobo-wayland.desktop $P/1.0/share/applications/gobo-wayland.desktop
 mkdir -p $P/1.0/share/gobo-xorg
-install -m 644 ab/20-gobo-modesetting.conf ab/30-gobo-touchpad.conf $P/1.0/share/gobo-xorg/
+install -m 644 ab/20-gobo-modesetting.conf ab/80-gobo-libinput.conf $P/1.0/share/gobo-xorg/
 mkdir -p $R/System/Settings/X11/xorg.conf.d
-install -m 644 ab/20-gobo-modesetting.conf ab/30-gobo-touchpad.conf $R/System/Settings/X11/xorg.conf.d/
+install -m 644 ab/20-gobo-modesetting.conf ab/80-gobo-libinput.conf $R/System/Settings/X11/xorg.conf.d/
 # 0.8.2: Wi-Fi regulatory database (wireless-regdb, ISC; spin/firmware/wireless-regdb/SOURCE):
 # cfg80211 loads regulatory.db(.p7s) from /lib/firmware (= /System/Index/lib/firmware)
 mkdir -p $P/1.0/lib/firmware
@@ -263,7 +272,7 @@ install -m 644 firmware/wireless-regdb/regulatory.db firmware/wireless-regdb/reg
 # "sh -n ... && install" let the missing file pass silently)
 sh -n "$REPO"/spin/gobofiles/gobo-trash-drop || { echo "gobo-trash-drop is missing or has a syntax error"; exit 1; }
 install -m 755 "$REPO"/spin/gobofiles/gobo-trash-drop $P/1.0/bin/gobo-trash-drop
-install -m 755 settings/gobo-settings settings/gobo-settings-helper settings/gobo-askpass settings/gobo-report settings/gobo-bt-agent settings/gobo-sound-profile settings/gobo-devices settings/gobo-devices-scan settings/gobo-app-check settings/gobo-pin-to-start settings/gobo-menu-editor settings/gobo-appimage-install settings/gobo-boost-run settings/gobo-gpu-env settings/gobo-install-app settings/gobo-archive settings/gobo-archive-gui settings/gobo-portal-settings settings/gobo-lxdm-splash settings/gobo-render-splashes settings/gobo-drop settings/gobo-drop-server settings/gobo-autostart-run settings/gobo-wm-moveresize settings/gobo-screenshot-keys settings/gobo-net settings/gobo-net-enterprise settings/gobo-portal-signin $P/1.0/bin/   # 0.13.6: + gobo-screenshot-keys (XInput2 Print/Win+Shift+S during app menu grabs); 0.12.0: + gobo-net (sign-in check, Private DNS), eduroam form, sign-in window; 0.11.7: + gobo-wm-moveresize (Chrome/Electron frame move+resize); 0.9.6: + gobo-pin-to-start; 0.10.6: + start menu editor, AppImage install; 0.10.7: + boost mode, GPU session env; 0.10.8: + one installer, archives; 0.10.11: + XDG portal settings; 0.11.3: + LXDM rotating splashes; 0.11.4: + Wi-Fi File Drop; 0.11.6: + autostart runner
+install -m 755 settings/gobo-settings settings/gobo-settings-helper settings/gobo-askpass settings/gobo-report settings/gobo-bt-agent settings/gobo-sound-profile settings/gobo-devices settings/gobo-devices-scan settings/gobo-app-check settings/gobo-pin-to-start settings/gobo-menu-editor settings/gobo-appimage-install settings/gobo-boost-run settings/gobo-gpu-env settings/gobo-install-app settings/gobo-archive settings/gobo-archive-gui settings/gobo-portal-settings settings/gobo-lxdm-splash settings/gobo-render-splashes settings/gobo-drop settings/gobo-drop-server settings/gobo-autostart-run settings/gobo-wm-moveresize settings/gobo-screenshot-keys settings/gobo-input-apply settings/gobo-net settings/gobo-net-enterprise settings/gobo-portal-signin $P/1.0/bin/   # 0.13.8: + gobo-input-apply (mouse & touchpad scroll/momentum/speed); 0.13.6: + gobo-screenshot-keys (XInput2 Print/Win+Shift+S during app menu grabs); 0.12.0: + gobo-net (sign-in check, Private DNS), eduroam form, sign-in window; 0.11.7: + gobo-wm-moveresize (Chrome/Electron frame move+resize); 0.9.6: + gobo-pin-to-start; 0.10.6: + start menu editor, AppImage install; 0.10.7: + boost mode, GPU session env; 0.10.8: + one installer, archives; 0.10.11: + XDG portal settings; 0.11.3: + LXDM rotating splashes; 0.11.4: + Wi-Fi File Drop; 0.11.6: + autostart runner
 mkdir -p $P/1.0/share/dbus-1/services
 install -m 644 settings/org.freedesktop.portal.Desktop.service $P/1.0/share/dbus-1/services/
 # P3: Firefox ESR browser updater + RFC 4880 RSA OpenPGP verifier + pinned Mozilla release key
@@ -366,7 +375,7 @@ xargs -0 -r rm -f < $B/old-libva-links
 # 0.10.7 + 0.10.9 (P5a) + 0.10.10 (P5b) + 0.10.12 (P5c): drop replaced stock versions (now that glibc-switch.sh has finished)
 # and remove stale index links pointing at dropped stock versions before SymlinkProgram.
 # Nettle 3.5.1 (.so.7/.so.5) and TIFF 4.1.0 (.so.5) are KEPT side-by-side for stock binaries.
-for prog in ZLib Expat LibWebP FreeType OpenSSL Sudo Curl OpenSSH WPA_Supplicant LibTasn1 GnuTLS Wget Git LibPNG LibJPEG-Turbo LibXML2 SQLite LibArchive P11-Kit DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python PulseAudio ALSA-Lib ALSA-UCM-Conf ALSA-Utils
+for prog in ZLib Expat LibWebP FreeType OpenSSL Sudo Curl OpenSSH WPA_Supplicant LibTasn1 GnuTLS Wget Git LibPNG LibJPEG-Turbo LibXML2 SQLite LibArchive P11-Kit DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python PulseAudio ALSA-Lib ALSA-UCM-Conf ALSA-Utils LibEvdev
 do
    cur=$(readlink $R/Programs/$prog/Current)
    [ -n "$cur" ] && [ -d "$R/Programs/$prog/$cur" ] || { echo "$prog: no Current version"; exit 1; }
@@ -403,7 +412,7 @@ do
       esac
    done
 done
-for prog in CryptSetup ZLib Expat LibWebP FreeType OpenSSL Sudo Curl OpenSSH WPA_Supplicant LibTasn1 GnuTLS Wget Git LibPNG LibJPEG-Turbo LibXML2 SQLite LibArchive P11-Kit DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python PulseAudio ALSA-Lib ALSA-UCM-Conf ALSA-Utils
+for prog in CryptSetup ZLib Expat LibWebP FreeType OpenSSL Sudo Curl OpenSSH WPA_Supplicant LibTasn1 GnuTLS Wget Git LibPNG LibJPEG-Turbo LibXML2 SQLite LibArchive P11-Kit DBus GLib ATK HarfBuzz GDK-Pixbuf GTK+ Bluez XorgProto Pixman Xorg-Server XF86-Input-Evdev XF86-Input-Synaptics XF86-Video-Fbdev XF86-Video-Vesa Python PulseAudio ALSA-Lib ALSA-UCM-Conf ALSA-Utils LibEvdev
 do
    cur=$(readlink $R/Programs/$prog/Current)
    find $R/System/Index -xdev -lname "/Programs/$prog/*" ! -lname "/Programs/$prog/$cur/*" -print0 >> $B/old-graphics-links
@@ -763,8 +772,10 @@ done
 # P5c Xorg 21.1 modules & Python 3.13 runtime checks
 for xmod in /usr/lib/xorg/modules/drivers/modesetting_drv.so /usr/lib/xorg/modules/libglamoregl.so \
             /usr/lib/xorg/modules/input/evdev_drv.so /usr/lib/xorg/modules/input/synaptics_drv.so \
+            /usr/lib/xorg/modules/input/libinput_drv.so /usr/lib/libinput.so.10 \
             /usr/lib/xorg/modules/drivers/fbdev_drv.so /usr/lib/xorg/modules/drivers/vesa_drv.so \
-            /usr/share/X11/xorg.conf.d/70-synaptics.conf
+            /usr/share/X11/xorg.conf.d/40-libinput.conf /usr/share/X11/xorg.conf.d/70-synaptics.conf \
+            /System/Settings/X11/xorg.conf.d/80-gobo-libinput.conf
 do
    chroot $R test -e "$xmod" || { echo "Layer A: missing Xorg module/config $xmod"; exit 1; }
 done
@@ -820,6 +831,11 @@ chroot $R test -x /System/Index/bin/gobo-autostart-run &&
 # 0.13.6: XInput2 raw-key helper for Print / Win+Shift+S during app menu grabs
 chroot $R test -x /System/Index/bin/gobo-wm-moveresize &&
    chroot $R test -x /System/Index/bin/gobo-screenshot-keys &&
+   chroot $R test -x /System/Index/bin/labwc &&
+   chroot $R test -x /System/Index/bin/swaybg &&
+   chroot $R test -x /System/Index/bin/gobo-wayland &&
+   chroot $R test -x /System/Index/bin/gobo-wayland-bar &&
+   chroot $R ldd /usr/lib/libgdk-3.so.0 | grep -q 'libwayland-client\.so\.0' &&
    chroot $R python3 -I -c 'import ctypes, ctypes.util; ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11")); ctypes.cdll.LoadLibrary(ctypes.util.find_library("Xi"))' &&
    grep -q 'open-ports' $R/Programs/GoboSpin/1.0/bin/gobo-firewall &&
    grep -q 'Dmic' $R/Programs/GoboSpin/Current/share/gobo-settings/sound-profile.lua ||

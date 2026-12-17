@@ -25,14 +25,14 @@ local C = require("common")
 local PAGES = {
    "network", "bluetooth", "hotspot", "remote",
    "appearance", "hotkeys", "startmenu", "trash",
-   "displays", "sound", "devices",
+   "displays", "sound", "input", "devices",
    "updates", "rolling", "installed", "apps", "android",
    "accounts", "about", "manual", "config",
 }
 local CATEGORIES = {
    { title = "Connectivity", icon = "network-wireless", pages = { "network", "bluetooth", "hotspot", "remote" } },
    { title = "Customization", icon = "preferences-desktop-theme", pages = { "appearance", "hotkeys", "startmenu" } },   -- 0.9.6: + hotkeys; 0.13.3: Trash -> Start menu
-   { title = "Devices", icon = "computer", pages = { "displays", "sound", "devices" } },
+   { title = "Devices", icon = "computer", pages = { "displays", "sound", "input", "devices" } },   -- 0.13.8: + Input (mouse & touchpad)
    { title = "Software", icon = "system-software-install", pages = { "updates", "installed", "android" } },   -- 0.13.1: + Android; 0.13.3: 3 tiles
    { title = "Accounts and system", icon = "system-users", pages = { "accounts", "about", "manual", "config" } },
 }
@@ -45,10 +45,10 @@ for _, cat in ipairs(CATEGORIES) do for _, id in ipairs(cat.pages) do CATEGORY_O
 for id, title in pairs(NO_TILE) do CATEGORY_OF[id] = title end
 
 local KIND_PAGES = {
-   simple   = { appearance = true, accounts = true, sound = true, about = true, manual = true },   -- 0.9.5: + manual
-   standard = { appearance = true, accounts = true, sound = true, about = true,
+   simple   = { appearance = true, accounts = true, sound = true, input = true, about = true, manual = true },   -- 0.9.5: + manual; 0.13.8: + input
+   standard = { appearance = true, accounts = true, sound = true, input = true, about = true,
                 network = true, bluetooth = true, displays = true, trash = true,
-                devices = true, startmenu = true, rolling = true, installed = true, apps = true, manual = true, config = true, hotkeys = true },   -- 0.9.5: + manual, config; 0.9.6: + hotkeys; 0.11.2: + rolling; 0.11.6: + installed
+                devices = true, startmenu = true, rolling = true, installed = true, apps = true, manual = true, config = true, hotkeys = true },   -- 0.9.5: + manual, config; 0.9.6: + hotkeys; 0.11.2: + rolling; 0.11.6: + installed; 0.13.8: + input
 }
 do
    local allowed = KIND_PAGES[C.kind()]

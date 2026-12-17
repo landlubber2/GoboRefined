@@ -1647,6 +1647,11 @@ do
    end
 end
 
+-- 0.13.8: apply saved per-user mouse & touchpad settings on login / restart
+if gears.filesystem.file_executable("/System/Index/bin/gobo-input-apply") then
+   awful.spawn({ "/System/Index/bin/gobo-input-apply" }, false)
+end
+
 -- Rounded corners, except when a window fills the screen.
 local function update_shape(c)
    if c.fullscreen or c.maximized then

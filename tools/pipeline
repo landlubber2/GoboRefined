@@ -539,7 +539,7 @@ bootstrap_build_live_session() {
    # Wait for live session language / keymap prompts or Awesome desktop
    # On stock 017.01 live ISO: after kernel boot (~25s), Awesome desktop starts directly as root.
    # Send Enter once after 20s in case a console prompt is waiting, then open terminal via tty2 or Win+Enter.
-   sleep 30
+   sleep 45
    "$VB" controlvm "$VM" screenshotpng "$(cygpath -w "$rundir")\\live-before-keys.png" >/dev/null 2>&1 || true
    # Switch to tty2 (root shell on live ISO needs no password, or try Win+Enter in Awesome)
    # Actually on 017.01 live session: Win+Enter opens urxvt as root directly!
