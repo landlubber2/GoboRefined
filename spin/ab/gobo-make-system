@@ -402,6 +402,10 @@ fi
 # update-desktop-database): "gobo-settings-helper boot-apps" (BootUp line above) writes it at
 # every start, from all menu entries in /System/Index/share/applications.
 
+# 0.13.11: remove Live-CD-only "Install GoboRefined" desktop entry from installed systems
+rm -f "$T"/Programs/Installer/*/share/applications/*.desktop
+find "$T/System/Index/share/applications" -maxdepth 1 -lname '/Programs/Installer/*' -delete 2>/dev/null || true
+
 # A/B layout: mount points used by the initramfs, a fixed name for GRUB to load.
 mkdir -p "$T/System/Slot" "$T/System/Data" "$T/System/Kernel/ESP"
 kernel_file=$(readlink "$T/System/Kernel/Boot/kernel")        # kernel-6.12.16-Gobo

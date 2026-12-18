@@ -10,9 +10,9 @@
 #   gobo-firewall start|stop now only
 #   gobo-firewall refresh    open/close what Remote access (SSH) and the Wi-Fi hotspot need
 #   gobo-firewall status     "on active", "on inactive", "off inactive" or "off active"
-#   gobo-firewall open tcp|udp|both PORT    keep PORT open (now and at every start)
-#   gobo-firewall close tcp|udp|both PORT   close it again
-#   gobo-firewall ports      the ports opened that way, one "tcp 12345" / "udp 12345" per line
+#   gobo-firewall open tcp|udp|both PORT|START:END    keep PORT (or range) open (now and at every start)
+#   gobo-firewall close tcp|udp|both PORT|START:END   close it again
+#   gobo-firewall ports      the ports opened that way, one "tcp 12345" / "udp 32768:65535" per line
 #   gobo-firewall networks   (0.12.0) "mode public|trusted", "current ID" and "trusted ID" lines
 #                            (ID: wifi:<ESSID in hex> or wired:<router's MAC address>)
 #   gobo-firewall trust|untrust ID   mark a network as Home/Trusted, or Public again
@@ -34,6 +34,11 @@
 # administrator opened and Remote access (port 22) are only open while this computer is on a
 # trusted network. The hotspot and Wi-Fi File Drop are not affected (they are switched on for the
 # moment).
+#
+# 0.13.11 (trusted-network WebRTC & P2P): on a Home/Trusted network, GOBO_OPEN also allows
+# LAN-scoped mDNS (UDP 5353) and ephemeral UDP (32768:65535) from RFC 1918 / link-local / ULA
+# subnets so browser WebRTC/P2P tools (ToffeeShare, PairDrop, LAN calls) work with the firewall ON.
+# Public networks keep these closed.
 #
 # 0.11.7: ports the administrator opened (Settings > Network > Firewall, or the commands above)
 # are kept in /Data/Variable/lib/gobo-settings/open-ports and go into GOBO_OPEN with the rest.
@@ -93,24 +98,39 @@ stop_fw() {
    true
 }
 
+# norm_port_spec: validate and normalize a single port (1..65535) or range (START:END, START <= END)
+norm_port_spec() {
+   local spec=$1 a b
+   if [[ "$spec" =~ ^[0-9]{1,5}$ ]]; then
+      a=$((10#$spec))
+      [ "$a" -ge 1 ] && [ "$a" -le 65535 ] && { echo "$a"; return 0; }
+   elif [[ "$spec" =~ ^([0-9]{1,5}):([0-9]{1,5})$ ]]; then
+      a=$((10#${BASH_REMATCH[1]})); b=$((10#${BASH_REMATCH[2]}))
+      if [ "$a" -ge 1 ] && [ "$b" -le 65535 ] && [ "$a" -le "$b" ]; then
+         if [ "$a" -eq "$b" ]; then echo "$a"; else echo "$a:$b"; fi
+         return 0
+      fi
+   fi
+   return 1
+}
+
 # list_ports: the valid lines of PORTS_FILE (anything else in it is ignored)
 list_ports() {
    [ -f "$PORTS_FILE" ] || return 0
-   local proto port
+   local proto port norm
    while read -r proto port
    do
-      [[ "$proto" =~ ^(tcp|udp)$ ]] && [[ "$port" =~ ^[0-9]{1,5}$ ]] &&
-         [ "$port" -ge 1 ] && [ "$port" -le 65535 ] && echo "$proto $((10#$port))"
+      [[ "$proto" =~ ^(tcp|udp)$ ]] || continue
+      norm=$(norm_port_spec "$port") && echo "$proto $norm"
    done < "$PORTS_FILE" | sort -u -k1,1 -k2,2n
 }
 
-# change_ports open|close tcp|udp|both PORT
+# change_ports open|close tcp|udp|both PORT|START:END
 change_ports() {
-   local what=$1 protos=$2 port=$3 p tmp
+   local what=$1 protos=$2 port=$3 p tmp norm
    case "$protos" in tcp|udp) ;; both) protos="tcp udp" ;; *) die "say tcp, udp or both" ;; esac
-   [[ "$port" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] ||
-      die "a port is a number from 1 to 65535"
-   port=$((10#$port))
+   norm=$(norm_port_spec "$port") || die "a port is a number from 1 to 65535 (or a range like 8000:8010)"
+   port=$norm
    mkdir -p "$STATE"; chmod 755 "$STATE"
    tmp=$(mktemp "$STATE/.open-ports.XXXXXX") || die "cannot write $STATE"
    {
@@ -196,6 +216,22 @@ refresh_open() {
    for t in $(tables)
    do
       $t -N GOBO_OPEN 2>/dev/null; $t -F GOBO_OPEN || return 1
+      if [ $pub = 0 ]
+      then
+         # 0.13.11: LAN-scoped WebRTC & P2P (mDNS UDP 5353 + ephemeral UDP 32768:65535) on Trusted networks only
+         local net
+         if [ "$t" = iptables ]; then
+            for net in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
+               $t -A GOBO_OPEN -s "$net" -p udp --dport 5353 -j ACCEPT &&
+               $t -A GOBO_OPEN -s "$net" -p udp --dport 32768:65535 -j ACCEPT || return 1
+            done
+         else
+            for net in fe80::/10 fc00::/7; do
+               $t -A GOBO_OPEN -s "$net" -p udp --dport 5353 -j ACCEPT &&
+               $t -A GOBO_OPEN -s "$net" -p udp --dport 32768:65535 -j ACCEPT || return 1
+            done
+         fi
+      fi
       if [ -e "$SSH_FLAG" ] && [ $pub = 0 ]
       then $t -A GOBO_OPEN -p tcp --dport 22 -j ACCEPT || return 1
       fi

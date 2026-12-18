@@ -121,4 +121,24 @@ NETLUA=/Programs/GoboSpin/Current/share/gobo11/awesome/spin/network.lua
 ok "Public-network note: mark as trusted next to its name" "$(S "grep -c 'Settings > Network (next to its name)' $NETLUA")" "^1$"
 ok "Private DNS note: Settings > Network > Private DNS" "$(S "grep -c 'Settings > Network > Private DNS' $NETLUA")" "^1$"
 ok "no note names the old Network > Advanced" "$(S "grep -c 'Network > Advanced' $NETLUA")" "^0$"
+
+# 0.13.11: trusted-network LAN WebRTC rules (mDNS UDP 5353 + ephemeral UDP 32768:65535) and START:END port ranges
+cur_net=$(S "gobo-firewall networks | sed -n 's/^current //p' | head -n 1" | tr -d '\r')
+if [ -n "$cur_net" ]; then
+   was_trusted=$(S "gobo-firewall networks | grep -qxF 'trusted $cur_net' && echo 1 || echo 0" | tr -d '\r')
+   S "gobo-firewall untrust '$cur_net' >/dev/null 2>&1 || true"
+   ok "0.13.11 public mode: no mDNS 5353 in GOBO_OPEN" "$(S "iptables -S GOBO_OPEN | grep -c -- '--dport 5353'")" "^0$"
+   ok "0.13.11 public mode: no ephemeral UDP 32768:65535 in GOBO_OPEN" "$(S "iptables -S GOBO_OPEN | grep -c -- '--dport 32768:65535'")" "^0$"
+   S "gobo-firewall trust '$cur_net' >/dev/null"
+   ok "0.13.11 trusted mode: LAN-scoped mDNS 5353 in GOBO_OPEN (3 RFC1918 subnets)" "$(S "iptables -S GOBO_OPEN | grep -c -- '--dport 5353'")" "^3$"
+   ok "0.13.11 trusted mode: LAN-scoped UDP 32768:65535 in GOBO_OPEN (3 RFC1918 subnets)" "$(S "iptables -S GOBO_OPEN | grep -c -- '--dport 32768:65535'")" "^3$"
+   S "gobo-firewall open udp 40000:40010 >/dev/null"
+   ok "0.13.11 port range open: udp 40000:40010 listed" "$(S "gobo-firewall ports | grep -cx 'udp 40000:40010'")" "^1$"
+   ok "0.13.11 port range open: udp 40000:40010 in GOBO_OPEN" "$(S "iptables -S GOBO_OPEN | grep -c -- '--dport 40000:40010'")" "^1$"
+   S "gobo-firewall close udp 40000:40010 >/dev/null"
+   ok "0.13.11 port range close: udp 40000:40010 removed" "$(S "iptables -S GOBO_OPEN | grep -c -- '--dport 40000:40010'")" "^0$"
+   S "gobo-firewall untrust '$cur_net' >/dev/null"
+   ok "0.13.11 untrust removes LAN WebRTC rules" "$(S "iptables -S GOBO_OPEN | grep -cE -- '--dport (5353|32768:65535)'")" "^0$"
+   [ "$was_trusted" = 1 ] && S "gobo-firewall trust '$cur_net' >/dev/null"
+fi
 echo "passed $pass, failed $fail"

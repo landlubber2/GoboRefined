@@ -162,14 +162,14 @@ if [ "$has_synaptics" = "1" ] && command -v synclient >/dev/null 2>&1; then
       hdelta="$delta"
    fi
 
-   # Momentum ("mass" / coasting): CoastingSpeed=3, CoastingFriction: 0% (Light)->35, 50% (Default)->12, 100% (Heavy)->4
+   # Momentum ("mass" / coasting): CoastingSpeed=3, CoastingFriction: 0% (Light)->24, 50% (Default)->8, 100% (Heavy)->3
    if [ "$touchpad_momentum" = "1" ]; then
       coast_speed=3
       coast_friction=$(awk -v m="$touchpad_mass" 'BEGIN {
          if (m < 0) m = 0; if (m > 100) m = 100;
-         if (m <= 50) f = 35.0 - (m / 50.0) * 23.0;
-         else         f = 12.0 - ((m - 50.0) / 50.0) * 8.0;
-         if (f < 4) f = 4;
+         if (m <= 50) f = 24.0 - (m / 50.0) * 16.0;
+         else         f = 8.0  - ((m - 50.0) / 50.0) * 5.0;
+         if (f < 3) f = 3;
          printf "%d", int(f + 0.5);
       }')
    else

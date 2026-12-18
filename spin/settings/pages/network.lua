@@ -117,7 +117,8 @@ function P.build(C)
    saved_refresh()
    P.refresh_saved = saved_refresh   -- lab hook
    main:pack_start(C.text("Every network is Public (untrusted) until you mark it as trusted. On a Public network (cafés, hotels, "
-      .. "school, office) the ports you opened and Remote access are closed; on a trusted one they are open.", "dim-label"), false, false, 0)
+      .. "school, office) the ports you opened and Remote access are closed; on a trusted one they are open, and local "
+      .. "WebRTC / P2P discovery (mDNS and LAN UDP for tools like ToffeeShare or PairDrop) is allowed.", "dim-label"), false, false, 0)
    if not admin then
       main:pack_start(C.text("Only an administrator can mark networks as trusted or untrusted.", "dim-label"), false, false, 0)
    end
@@ -223,31 +224,41 @@ function P.build(C)
    ports_refresh = function()
       C.clear(port_list)
       local any = false
-      for proto, port in (C.read(PORTS) or ""):gmatch("(%a+) (%d+)") do
+      for proto, port in (C.read(PORTS) or ""):gmatch("(%a+) ([%d:]+)") do
          any = true
          local close = C.button("Close", function() change("close", proto, port) end)
          close.sensitive = admin
-         local label = C.Gtk.Label { label = proto:upper() .. " " .. port, xalign = 0, width_chars = 12 }
+         local label = C.Gtk.Label { label = proto:upper() .. " " .. port, xalign = 0, width_chars = 16 }
          label:get_style_context():add_class("gobo-value")
          port_list:pack_start(C.row(label, close), false, false, 0)
       end
       if not any then port_list:pack_start(C.text("No ports are open.", "dim-label"), false, false, 0) end
       port_list:show_all()
    end
-   local entry = C.Gtk.Entry { placeholder_text = "Port, e.g. 5353", width_chars = 14, max_length = 5 }
+   local entry = C.Gtk.Entry { placeholder_text = "Port or range, e.g. 5353 or 8000:8010", width_chars = 24, max_length = 11 }
    local proto = C.Gtk.ComboBoxText {}
    proto:append("both", "TCP and UDP")
    proto:append("tcp", "TCP")
    proto:append("udp", "UDP")
    proto.active_id = "both"
    local open = C.button("Open port", function()
-      local port = C.trim(entry.text)
-      local n = tonumber(port:match("^%d+$") or "")
-      if not n or n < 1 or n > 65535 then
-         C.error("A port is a number from 1 to 65535.")
+      local raw = C.trim(entry.text)
+      local spec
+      local a, b = raw:match("^(%d+):(%d+)$")
+      if a and b then
+         local na, nb = tonumber(a), tonumber(b)
+         if na and nb and na >= 1 and nb <= 65535 and na <= nb then
+            spec = (na == nb) and tostring(na) or (tostring(na) .. ":" .. tostring(nb))
+         end
+      else
+         local n = tonumber(raw:match("^%d+$") or "")
+         if n and n >= 1 and n <= 65535 then spec = tostring(n) end
+      end
+      if not spec then
+         C.error("A port is a number from 1 to 65535 (or a range like 8000:8010).")
          return
       end
-      change("open", proto.active_id or "both", tostring(n))
+      change("open", proto.active_id or "both", spec)
       entry.text = ""
    end)
    entry.on_activate = function() open:clicked() end
