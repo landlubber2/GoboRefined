@@ -30,7 +30,7 @@ function P.build(C)
    local scroll, append, clear = C.output_view(180)
    local busy = false
    local restart_btn, online_btn
-   local latest_ver_avail, latest_size_str = "", ""
+   local latest_ver_avail, latest_size_str, latest_bytes_avail = "", "", 0
 
    local function fmt_bytes(b)
       local n = tonumber(b or "")
@@ -98,6 +98,7 @@ function P.build(C)
       sys_detail.label = #sparts > 0 and table.concat(sparts, "  ·  ") or "Checks signed index.json from files.goborefined.org."
 
       latest_ver_avail = (sst.last_status == "update-available" and sst.latest_version) or ""
+      latest_bytes_avail = tonumber(sst.latest_bytes or "") or 0
       latest_size_str = fmt_bytes(sst.latest_bytes)
       if online_btn then
          if latest_ver_avail ~= "" then
@@ -131,6 +132,15 @@ function P.build(C)
 
    online_btn = C.button("Download & install update", function()
       if latest_ver_avail == "" then return end
+      -- 0.13.7: low disk space guard before downloading a ~2.7 GB update file
+      local avail_b = tonumber(C.trim(C.pread("df -B1 --output=avail /System/Data 2>/dev/null | tail -n 1"))) or 0
+      local need_b = (latest_bytes_avail > 0) and (latest_bytes_avail + 1073741824) or 4294967296
+      if avail_b > 0 and avail_b < need_b then
+         C.error(string.format(
+            "Not enough free disk space to download GoboRefined %s.\n\nFree on disk: %s\nNeeded: about %s (update file + safety margin).\n\nFree up some space in your home folder and try again.",
+            latest_ver_avail, fmt_bytes(avail_b), fmt_bytes(need_b)))
+         return
+      end
       local sz = latest_size_str ~= "" and (" (~" .. latest_size_str .. ")") or ""
       if not C.confirm("Download and install GoboRefined " .. latest_ver_avail .. sz .. "?\nYou can keep working meanwhile.", "Download & install") then return end
       run({ "update-install-online" }, "Downloading and installing GoboRefined " .. latest_ver_avail .. " ...", function(ok)

@@ -1,7 +1,7 @@
 -- Device Manager (0.9.2): every device by category, whether it has a driver, and for the ones
 -- that do not: which of the four cases it is and where to look (devices.lua has the logic).
 -- Administrators get three actions through gobo-settings-helper; everyone else reads.
-local P = { id = "devices", title = "Device Manager", icon = "preferences-desktop-peripherals" }
+local P = { id = "devices", title = "Device Manager", icon = "hwinfo" }
 
 local MARK = { ok = "●", partial = "●", inactive = "●", firmware = "●", nodriver = "●", disabled = "●", info = "" }
 local COLOR = { ok = "#2e9e4f", partial = "#d99a00", inactive = "#d99a00", firmware = "#d99a00", nodriver = "#d63b3b", disabled = "#8a8a8a" }

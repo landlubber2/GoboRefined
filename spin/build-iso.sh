@@ -34,7 +34,7 @@ PROGRAMS_FROM=${PROGRAMS_FROM:-}
 PROGRAMS2_FROM=${PROGRAMS2_FROM:-$PROGRAMS_FROM}
 ISO=${ISO:-/dev/sr0}
 XORRISO=${XORRISO:-$B/xorriso-inst/bin/xorriso}
-VERSION=${VERSION:-0.13.6}
+VERSION=${VERSION:-0.13.11}
 SIGNING_KEY=${SIGNING_KEY:-/dev/shm/gobo-update-signing.pem}
 PUBKEY=${PUBKEY:-$REPO/spin/ab/update-signing.pub.pem}
 # GoboRefined = the spin's name (unofficial, based on GoboLinux 017.01). The volume label below must
@@ -73,7 +73,7 @@ cp -r "$REPO/spin/android" android   # 0.13.1: the Android pieces (make-kit.sh -
 rm -rf android/__pycache__
 bash -n gobo-install
 bash -n browser/gobo-browser-update && bash -n lanes/gobo-lane && python3 -m py_compile browser/gobo-pgp-verify settings/gobo-drop-server && rm -rf browser/__pycache__ settings/__pycache__
-bash -n settings/gobo-app-check && bash -n settings/gobo-devices-scan && sh -n settings/gobo-devices && bash -n settings/gobo-settings-helper && bash -n settings/gobo-report && sh -n settings/gobo-settings && sh -n settings/gobo-askpass && sh -n settings/gobo-bt-agent && sh -n settings/gobo-sound-profile && sh -n settings/gobo-menu-editor && sh -n settings/gobo-appimage-install && sh -n settings/gobo-boost-run && sh -n settings/gobo-gpu-env && sh -n settings/gobo-install-app && bash -n settings/gobo-archive && sh -n settings/gobo-archive-gui && sh -n settings/gobo-lxdm-splash && sh -n settings/gobo-render-splashes && sh -n settings/gobo-drop && sh -n settings/gobo-autostart-run && bash -n settings/gobo-net && bash -n settings/gobo-net-enterprise && sh -n settings/gobo-portal-signin   # 0.12.0: + network
+bash -n settings/gobo-input-apply && bash -n settings/gobo-app-check && bash -n settings/gobo-devices-scan && sh -n settings/gobo-devices && bash -n settings/gobo-settings-helper && bash -n settings/gobo-report && sh -n settings/gobo-settings && sh -n settings/gobo-askpass && sh -n settings/gobo-bt-agent && sh -n settings/gobo-sound-profile && sh -n settings/gobo-menu-editor && sh -n settings/gobo-appimage-install && sh -n settings/gobo-boost-run && sh -n settings/gobo-gpu-env && sh -n settings/gobo-install-app && bash -n settings/gobo-archive && sh -n settings/gobo-archive-gui && sh -n settings/gobo-lxdm-splash && sh -n settings/gobo-render-splashes && sh -n settings/gobo-drop && sh -n settings/gobo-autostart-run && bash -n settings/gobo-net && bash -n settings/gobo-net-enterprise && sh -n settings/gobo-portal-signin   # 0.12.0: + network
 for f in settings/*.lua settings/pages/*.lua settings/gobo-portal-settings gobo11/awesome/spin/network.lua gobo11/awesome/spin/gobonet_menu.lua; do luac -p $f; done   # 0.12.0: + the taskbar's network files
 sh -n ab/gobo-system-disk && bash -n ab/gobo-update && bash -n ab/gobo-update-check && bash -n ab/gobo-make-system && bash -n ab/gobo-power-button && bash -n ab/gobo-sleep && bash -n ab/dracut/90goboab/module-setup.sh
 bash -n ab/gobo-firewall && sh -n gobo11/apply.sh   # 0.9.1
@@ -245,13 +245,15 @@ chmod 755 $P/1.0/share/gobo-update/dracut/90goboab/*.sh
 install -m 644 ab/generated-caches ab/grub.cfg.in kernel-eol $P/1.0/share/gobo-update/
 # the public key updates for this image must be signed with (the project's, or the builder's own)
 install -m 644 "$PUBKEY" $P/1.0/share/gobo-update/update-signing.pub.pem
-install -m 644 ab/80-gobo-internal.rules $P/1.0/lib/udev/rules.d/
+install -m 644 ab/80-gobo-internal.rules ab/81-gobo-usb-writethrough.rules $P/1.0/lib/udev/rules.d/
 # 0.8.3: Intel graphics on the modesetting driver, 0.8.4: also xe, amdgpu, radeon (gobo-make-system copies it into
 # /System/Settings/X11/xorg.conf.d of every system tree; the live image gets it below)
-mkdir -p $P/1.0/share/gobo-xorg
+mkdir -p $P/1.0/share/gobo-xorg $P/1.0/lib/modprobe.d
 install -m 644 ab/20-gobo-modesetting.conf ab/30-gobo-touchpad.conf $P/1.0/share/gobo-xorg/
-mkdir -p $R/System/Settings/X11/xorg.conf.d
+install -m 644 ab/gobo-touchpad-smbus.conf $P/1.0/lib/modprobe.d/gobo-touchpad-smbus.conf
+mkdir -p $R/System/Settings/X11/xorg.conf.d $R/System/Settings/modprobe.d
 install -m 644 ab/20-gobo-modesetting.conf ab/30-gobo-touchpad.conf $R/System/Settings/X11/xorg.conf.d/
+install -m 644 ab/gobo-touchpad-smbus.conf $R/System/Settings/modprobe.d/gobo-touchpad-smbus.conf
 # 0.8.2: Wi-Fi regulatory database (wireless-regdb, ISC; spin/firmware/wireless-regdb/SOURCE):
 # cfg80211 loads regulatory.db(.p7s) from /lib/firmware (= /System/Index/lib/firmware)
 mkdir -p $P/1.0/lib/firmware
@@ -263,7 +265,7 @@ install -m 644 firmware/wireless-regdb/regulatory.db firmware/wireless-regdb/reg
 # "sh -n ... && install" let the missing file pass silently)
 sh -n "$REPO"/spin/gobofiles/gobo-trash-drop || { echo "gobo-trash-drop is missing or has a syntax error"; exit 1; }
 install -m 755 "$REPO"/spin/gobofiles/gobo-trash-drop $P/1.0/bin/gobo-trash-drop
-install -m 755 settings/gobo-settings settings/gobo-settings-helper settings/gobo-askpass settings/gobo-report settings/gobo-bt-agent settings/gobo-sound-profile settings/gobo-devices settings/gobo-devices-scan settings/gobo-app-check settings/gobo-pin-to-start settings/gobo-menu-editor settings/gobo-appimage-install settings/gobo-boost-run settings/gobo-gpu-env settings/gobo-install-app settings/gobo-archive settings/gobo-archive-gui settings/gobo-portal-settings settings/gobo-lxdm-splash settings/gobo-render-splashes settings/gobo-drop settings/gobo-drop-server settings/gobo-autostart-run settings/gobo-wm-moveresize settings/gobo-screenshot-keys settings/gobo-net settings/gobo-net-enterprise settings/gobo-portal-signin $P/1.0/bin/   # 0.13.6: + gobo-screenshot-keys (XInput2 Print/Win+Shift+S during app menu grabs); 0.12.0: + gobo-net (sign-in check, Private DNS), eduroam form, sign-in window; 0.11.7: + gobo-wm-moveresize (Chrome/Electron frame move+resize); 0.9.6: + gobo-pin-to-start; 0.10.6: + start menu editor, AppImage install; 0.10.7: + boost mode, GPU session env; 0.10.8: + one installer, archives; 0.10.11: + XDG portal settings; 0.11.3: + LXDM rotating splashes; 0.11.4: + Wi-Fi File Drop; 0.11.6: + autostart runner
+install -m 755 settings/gobo-settings settings/gobo-settings-helper settings/gobo-askpass settings/gobo-report settings/gobo-bt-agent settings/gobo-sound-profile settings/gobo-devices settings/gobo-devices-scan settings/gobo-app-check settings/gobo-pin-to-start settings/gobo-menu-editor settings/gobo-appimage-install settings/gobo-boost-run settings/gobo-gpu-env settings/gobo-install-app settings/gobo-archive settings/gobo-archive-gui settings/gobo-portal-settings settings/gobo-lxdm-splash settings/gobo-render-splashes settings/gobo-drop settings/gobo-drop-server settings/gobo-autostart-run settings/gobo-wm-moveresize settings/gobo-screenshot-keys settings/gobo-input-apply settings/gobo-net settings/gobo-net-enterprise settings/gobo-portal-signin $P/1.0/bin/   # 0.13.8: + gobo-input-apply (mouse & touchpad scroll/momentum/speed); 0.13.6: + gobo-screenshot-keys (XInput2 Print/Win+Shift+S during app menu grabs); 0.12.0: + gobo-net (sign-in check, Private DNS), eduroam form, sign-in window; 0.11.7: + gobo-wm-moveresize (Chrome/Electron frame move+resize); 0.9.6: + gobo-pin-to-start; 0.10.6: + start menu editor, AppImage install; 0.10.7: + boost mode, GPU session env; 0.10.8: + one installer, archives; 0.10.11: + XDG portal settings; 0.11.3: + LXDM rotating splashes; 0.11.4: + Wi-Fi File Drop; 0.11.6: + autostart runner
 mkdir -p $P/1.0/share/dbus-1/services
 install -m 644 settings/org.freedesktop.portal.Desktop.service $P/1.0/share/dbus-1/services/
 # P3: Firefox ESR browser updater + RFC 4880 RSA OpenPGP verifier + pinned Mozilla release key
@@ -991,11 +993,28 @@ umount $R/proc
 
 echo "== look for the live user and for new users (both are copied from the skeleton)"
 for skel in $R/Programs/EnhancedSkel/017.01/Resources/Defaults/Settings/skel $R/Programs/EnhancedSkel/Settings/skel
-do [ -d $skel ] && sh gobo11/apply.sh $skel system
+do [ -d $skel ] && GOBO_APPDIR=$R/System/Index/share/applications sh gobo11/apply.sh $skel system
 done
 
 echo "== welcome text"
 printf "$(cat welcome.src)\n" > $R/Programs/LiveCD/017.01/Data/Language/Welcome_en_US
+# 0.13.11: replace stock 017.01 Live CD "Install GoboLinux.desktop" (which tried to launch the
+# broken legacy graphical installer) with "Install GoboRefined" running gobo-install in urxvt.
+# Lives under Programs/LiveCD/017.01/Data/Users_gobo/ so it only appears on the Live CD.
+LIVE_APPS=$R/Programs/LiveCD/017.01/Data/Users_gobo/.local/share/applications
+if [ -d "$LIVE_APPS" ]; then
+   rm -f "$LIVE_APPS/Install GoboLinux.desktop"
+   cat > "$LIVE_APPS/Install-GoboRefined.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Install GoboRefined
+Comment=Install GoboRefined to this computer (runs gobo-install)
+Exec=urxvt -title "Install GoboRefined" -e sh -c 'gobo-install; echo ""; echo "Press Enter to close..."; read _'
+Icon=system-software-install
+Categories=System;
+Terminal=false
+EOF
+fi
 
 echo "== packing the live image"
 # nothing may stay mounted inside the image tree (a stopped earlier run can leave proc behind)

@@ -1262,7 +1262,18 @@ case "$cmd" in
       set -- $(echo "$check" | sed -n 's/^PACKAGE //p')
       name="$1" pv="$2"
       [ -n "$name" ] && [ -n "$pv" ] || { rm -rf "$STATE/app-tmp"; die "could not read the package's name"; }
-      [ ! -e "/Programs/$name/$pv" ] || { rm -rf "$STATE/app-tmp"; die "$name $pv is already installed"; }
+      if [ -e "/Programs/$name/$pv" ]; then
+         # 0.13.7: recover automatically if a sudden power cut left a 0-byte empty folder not recorded in apps.list
+         if [ -d "/Programs/$name/$pv" ] \
+            && ! grep -q -F -x -e "$(printf '%s\t%s' "$name" "$pv")" <(cut -f 1,2 "$APPS_LIST" 2>/dev/null) \
+            && [ -z "$(find "/Programs/$name/$pv" -type f -size +0c 2>/dev/null | head -n 1)" ]
+         then
+            log "app install: removing broken 0-byte leftover /Programs/$name/$pv"
+            rm -rf --one-file-system -- "/Programs/$name/$pv"
+         else
+            rm -rf "$STATE/app-tmp"; die "$name $pv is already installed"
+         fi
+      fi
       log "app install started: $base"
       HOME=/Users/root InstallPackage --batch --no-dependencies --same cancel "$copy" 2>&1; rc=$?
       rm -rf "$STATE/app-tmp"

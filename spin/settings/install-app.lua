@@ -77,6 +77,94 @@ local function fail(text, secondary)
    say(text, secondary, Gtk.MessageType.ERROR)
    os.exit(1)
 end
+
+-- 0.13.7: Idiot-proof refusal dialog with expandable technical log + Copy log + Save log
+local function fail_with_log(text, secondary, log_text)
+   local d = Gtk.Dialog {
+      title = TITLE, modal = true, resizable = true,
+      window_position = Gtk.WindowPosition.CENTER,
+      default_width = 540,
+   }
+   local area = d:get_content_area()
+   area.spacing = 12
+   area:set_border_width(18)
+
+   local hdr = Gtk.Box { orientation = Gtk.Orientation.HORIZONTAL, spacing = 14 }
+   local ic = Gtk.Image.new_from_icon_name("dialog-error", Gtk.IconSize.DIALOG)
+   ic.valign = Gtk.Align.START
+   hdr:pack_start(ic, false, false, 0)
+
+   local vbox = Gtk.Box { orientation = Gtk.Orientation.VERTICAL, spacing = 8 }
+   local h1 = Gtk.Label { xalign = 0, wrap = true, max_width_chars = 56 }
+   h1:set_markup("<b><big>" .. GLib.markup_escape_text(text or "", -1) .. "</big></b>")
+   vbox:pack_start(h1, false, false, 0)
+   if secondary and secondary ~= "" then
+      local h2 = Gtk.Label { label = secondary, xalign = 0, wrap = true, selectable = true, max_width_chars = 60 }
+      vbox:pack_start(h2, false, false, 0)
+   end
+   hdr:pack_start(vbox, true, true, 0)
+   area:pack_start(hdr, false, false, 0)
+
+   local full_log = tostring(log_text or "")
+   if full_log ~= "" then
+      local exp = Gtk.Expander { label = "Show log / technical details", resize_toplevel = true }
+      local sw = Gtk.ScrolledWindow { min_content_height = 140, max_content_height = 240, shadow_type = Gtk.ShadowType.IN }
+      local tv = Gtk.TextView { editable = false, monospace = true, wrap_mode = Gtk.WrapMode.WORD_CHAR, left_margin = 8, right_margin = 8, top_margin = 6, bottom_margin = 6 }
+      tv.buffer.text = full_log
+      sw:add(tv)
+      exp:add(sw)
+      area:pack_start(exp, false, false, 0)
+
+      local tools = Gtk.Box { orientation = Gtk.Orientation.HORIZONTAL, spacing = 8 }
+      local copy_btn = Gtk.Button { label = "Copy log" }
+      copy_btn.on_clicked = function()
+         local Gdk = lgi.require("Gdk", "3.0")
+         local cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+         cb:set_text(full_log, -1)
+         cb:store()
+         copy_btn.label = "Copied!"
+         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1800, function()
+            if copy_btn then copy_btn.label = "Copy log" end
+            return false
+         end)
+      end
+      local save_btn = Gtk.Button { label = "Save log…" }
+      save_btn.on_clicked = function()
+         local fc = Gtk.FileChooserDialog {
+            title = "Save compatibility check log",
+            transient_for = d, modal = true,
+            action = Gtk.FileChooserAction.SAVE,
+         }
+         fc:add_button("Cancel", Gtk.ResponseType.CANCEL)
+         fc:add_button("Save", Gtk.ResponseType.ACCEPT)
+         fc:set_do_overwrite_confirmation(true)
+         fc:set_current_folder(C.HOME)
+         fc:set_current_name("gobo-install-check.log")
+         if fc:run() == Gtk.ResponseType.ACCEPT then
+            local p = fc:get_filename()
+            if p then
+               local f = io.open(p, "w")
+               if f then
+                  f:write(full_log, "\n")
+                  f:close()
+                  save_btn.label = "Saved!"
+               end
+            end
+         end
+         fc:destroy()
+      end
+      tools:pack_start(copy_btn, false, false, 0)
+      tools:pack_start(save_btn, false, false, 0)
+      area:pack_start(tools, false, false, 0)
+   end
+
+   d:add_button("Close", Gtk.ResponseType.CLOSE)
+   d:set_default_response(Gtk.ResponseType.CLOSE)
+   d:show_all()
+   d:run()
+   d:destroy()
+   os.exit(1)
+end
 local function ask(text, secondary, buttons)   -- buttons: { {label, id}, ... } last = default
    local d = Gtk.MessageDialog { modal = true, title = TITLE, message_type = Gtk.MessageType.QUESTION,
       window_position = Gtk.WindowPosition.CENTER, buttons = Gtk.ButtonsType.NONE, text = text, secondary_text = secondary }
@@ -170,8 +258,27 @@ if src:sub(1, #APPS_HOME + 1) == APPS_HOME .. "/" then
    fail("This program is already installed.", "It is in " .. short(src) .. ".")
 end
 
+-- 0.13.7 Stage 1: Instant pre-extract compatibility check (catches riscv64, aarch64, freebsd,
+-- macos, windows, .deb, .rpm, .flatpak, .asc/.sig/.zsync in < 1 ms without spinning fans!)
+do
+   local fn_chk = D.check_filename(src)
+   if not fn_chk.ok then
+      fail_with_log(fn_chk.title, fn_chk.message, fn_chk.log)
+   end
+end
+
 local info = busy("Looking at " .. src_name .. " ...", function() return D.detect(src) end)
 local kind = info.kind
+
+-- 0.13.7: For AppImages, inspect ELF header + glibc BEFORE offering "Run once" or "Install"
+if kind == "appimage" then
+   local elf_chk = busy("Checking compatibility of " .. src_name .. " ...", function()
+      return D.check_elf(src, { is_appimage = true })
+   end)
+   if not elf_chk.ok then
+      fail_with_log(elf_chk.title, elf_chk.message, elf_chk.log)
+   end
+end
 
 local function not_a_program(what)
    fail("This is not a program file GoboRefined can install.",
@@ -264,14 +371,29 @@ elseif kind == "package" then
          if n then P.name, P.version = n, v end
       end
    end
-else   -- a program archive: unpack it first (the dialog shows what is really in it)
+else   -- a program archive: check free space, unpack, then check binary compatibility
+   do
+      local sz_info = Gio.File.new_for_path(src):query_info("standard::size", Gio.FileQueryInfoFlags.NONE, nil)
+      local fsize = sz_info and sz_info:get_size() or 0
+      local avail = tonumber(C.trim(C.pread("df -B1 --output=avail " .. C.q(C.HOME) .. " 2>/dev/null | tail -n 1"))) or 0
+      local need = math.floor(fsize * 2.5) + 268435456
+      if avail > 0 and fsize > 0 and avail < need then
+         local mb_need = math.ceil(need / 1048576)
+         local mb_avail = math.floor(avail / 1048576)
+         fail_with_log("Not enough free disk space.",
+            string.format("Unpacking %s needs about %d MB free in %s, but only %d MB is available.",
+               src_name, mb_need, short(C.HOME), mb_avail),
+            string.format("File: %s (%d bytes)\nTarget: %s\nAvailable: %d bytes\nEstimated needed: %d bytes",
+               src_name, fsize, C.HOME, avail, need))
+      end
+   end
    stage = new_stage()
    local ok, out = busy("Unpacking " .. src_name .. " ...", function()
       return run_wait({ D.ARCHIVE, "extract", src, stage .. "/app" })
    end)
    if not ok then
       drop_stage()
-      fail("The archive could not be unpacked.", C.trim(out):gsub("gobo%-archive: ", ""))
+      fail_with_log("The archive could not be unpacked.", C.trim(out):gsub("gobo%-archive: ", ""), out)
    end
    payload = stage .. "/app"
    -- one top folder: the program is that folder
@@ -307,6 +429,17 @@ else   -- a program archive: unpack it first (the dialog shows what is really in
    if #P.candidates == 0 then
       drop_stage()
       fail("This archive does not hold a program that can be started.", src_name)
+   end
+   -- 0.13.7 Stage 2: Check ELF architecture, OSABI, glibc, and shared libraries on the main binary
+   do
+      local main_bin = root .. "/" .. P.candidates[1].rel
+      local bin_chk = busy("Checking compatibility of " .. src_name .. " ...", function()
+         return D.check_elf(main_bin, { is_appimage = false })
+      end)
+      if not bin_chk.ok then
+         drop_stage()
+         fail_with_log(bin_chk.title, bin_chk.message, "Archive: " .. src_name .. "\n" .. bin_chk.log)
+      end
    end
    -- name, version: a .desktop inside, package.json (Electron), the folder's name
    local base = (count == 1 and only) or D.simplify(src_name:gsub("%.tar%.%w+$", ""):gsub("%.%w+$", ""))

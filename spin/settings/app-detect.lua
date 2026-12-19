@@ -170,6 +170,247 @@ function M.describe(path)
    return d
 end
 
+-- 0.13.7: Idiot-proof compatibility checks (filename + ELF header + glibc + ldd) -----------
+local ELF_MACHINES = {
+   [3] = "32-bit x86 (i386)",
+   [40] = "32-bit ARM (armv7/armhf)",
+   [62] = "x86_64",
+   [183] = "ARM64 (aarch64)",
+   [243] = "RISC-V (riscv64)",
+   [20] = "PowerPC",
+   [21] = "PowerPC 64-bit",
+   [22] = "IBM s390x",
+   [258] = "LoongArch64",
+}
+local ELF_OSABI = {
+   [0] = "Linux / SysV",
+   [3] = "Linux",
+   [9] = "FreeBSD",
+   [12] = "OpenBSD",
+   [2] = "NetBSD",
+}
+
+local HOST_GLIBC_CACHE = nil
+function M.host_glibc()
+   if HOST_GLIBC_CACHE then return HOST_GLIBC_CACHE end
+   local out = pread("ldd --version | head -n 1")
+   local maj, min = out:match("(%d+)%.(%d+)%s*$")
+   if maj then HOST_GLIBC_CACHE = { tonumber(maj), tonumber(min), maj .. "." .. min }
+   else HOST_GLIBC_CACHE = { 2, 38, "2.38" } end
+   return HOST_GLIBC_CACHE
+end
+
+local function ver_gt(a1, a2, b1, b2)
+   return a1 > b1 or (a1 == b1 and a2 > b2)
+end
+
+-- Instant filename & extension check BEFORE unpacking big archives (catches riscv64, aarch64,
+-- freebsd, macos, windows, .deb, .rpm, .flatpak, .asc/.sig/.zsync in < 1 ms).
+function M.check_filename(path)
+   local base = path:match("([^/]+)$") or path
+   local low = base:lower()
+   local padded = "." .. low:gsub("[^%w]+", ".") .. "."
+   local log = {
+      "File: " .. base,
+      "Path: " .. path,
+      "Host: Linux x86_64 (glibc " .. M.host_glibc()[3] .. ")",
+   }
+   local tip_linux = "\n\nWhat to download instead:\nLook for a file with \"linux\" and \"x86_64\" (or \"amd64\") ending in .AppImage or .tar.gz."
+
+   local function bad(title, body, reason)
+      table.insert(log, "Check: FAIL — " .. reason)
+      return { ok = false, title = title, message = body, log = table.concat(log, "\n") }
+   end
+
+   -- Signature / checksum / delta metadata files
+   if low:match("%.asc$") or low:match("%.sig$") or low:match("%.sha256$") or low:match("%.sha512$") then
+      return bad("This is a signature or checksum file, not a program.",
+         base .. " only verifies another download; it cannot be installed." .. tip_linux,
+         "signature/checksum file")
+   end
+   if low:match("%.zsync$") or low:match("%.oci%-manifest%.json$") then
+      return bad("This is an update metadata file, not a program.",
+         base .. " is used by automatic updaters and does not contain the program itself." .. tip_linux,
+         "metadata file")
+   end
+
+   -- Wrong operating system by extension or name token
+   if low:match("%.dmg$") or padded:find(".macos.", 1, true) or padded:find(".darwin.", 1, true) or padded:find(".osx.", 1, true) then
+      return bad("This download is for macOS, not Linux.",
+         base .. " was built for Apple macOS computers and cannot run on GoboRefined." .. tip_linux,
+         "macOS build")
+   end
+   if low:match("%.exe$") or low:match("%.msi$") or padded:find(".windows.", 1, true) or padded:find(".win64.", 1, true) or padded:find(".win32.", 1, true) then
+      return bad("This download is for Windows, not Linux.",
+         base .. " was built for Microsoft Windows and cannot run natively on GoboRefined." .. tip_linux,
+         "Windows build")
+   end
+   if padded:find(".freebsd.", 1, true) or padded:find(".openbsd.", 1, true) or padded:find(".netbsd.", 1, true) or (low:match("%.pkg$") and not low:match("%.pkg%.tar%.")) then
+      return bad("This download is for BSD, not Linux.",
+         base .. " was built for FreeBSD/BSD systems and cannot run on GoboRefined." .. tip_linux,
+         "BSD build")
+   end
+
+   -- Wrong CPU architecture
+   local arch_hits = {
+      { ".riscv64.", "RISC-V (riscv64)" }, { ".riscv.", "RISC-V" },
+      { ".aarch64.", "ARM64 (aarch64)" },  { ".arm64.", "ARM64 (arm64)" },
+      { ".armv7.", "32-bit ARM (armv7)" }, { ".armv7l.", "32-bit ARM (armv7l)" }, { ".armhf.", "32-bit ARM (armhf)" },
+      { ".ppc64le.", "PowerPC (ppc64le)" }, { ".ppc64.", "PowerPC (ppc64)" },
+      { ".s390x.", "IBM s390x" }, { ".loongarch64.", "LoongArch64" },
+      { ".i386.", "32-bit x86 (i386)" }, { ".i686.", "32-bit x86 (i686)" },
+   }
+   for _, a in ipairs(arch_hits) do
+      if padded:find(a[1], 1, true) then
+         return bad("Wrong processor type (" .. a[2] .. ").",
+            base .. " was built for " .. a[2] .. " processors, but this computer is x86_64 (64-bit Intel/AMD)." .. tip_linux,
+            "architecture mismatch: " .. a[2] .. " (host is x86_64)")
+      end
+   end
+
+   -- Other Linux distro package formats
+   if low:match("%.deb$") then
+      return bad("This is a Debian/Ubuntu (.deb) package.",
+         base .. " cannot be installed directly with one click on GoboRefined.\n\n"
+         .. "What to do instead:\n"
+         .. "• First check if the developer offers an x86_64 .AppImage or .tar.gz.\n"
+         .. "• If only .deb exists, a CLI agent (or Rolling apps lane) can unpack its data.tar.* payload for you (glibc 2.38 compatible).",
+         "Debian .deb package")
+   end
+   if low:match("%.rpm$") then
+      return bad("This is a Fedora/openSUSE (.rpm) package.",
+         base .. " is packaged for RPM-based Linux distributions." .. tip_linux,
+         "RPM package")
+   end
+   if low:match("%.flatpak$") or low:match("%.flatpakref$") then
+      return bad("Flatpak packages are not supported.",
+         "GoboRefined does not include Flatpak." .. tip_linux,
+         "Flatpak package")
+   end
+   if low:match("%.pkg%.tar%.%w+$") then
+      return bad("This is an Arch Linux package (.pkg.tar.*).",
+         base .. " is packaged for Arch Linux (pacman)." .. tip_linux,
+         "Arch Linux package")
+   end
+   if low:match("%.snap$") then
+      return bad("Snap packages are not supported.",
+         "GoboRefined does not include Snap." .. tip_linux,
+         "Snap package")
+   end
+
+   table.insert(log, "Filename check: OK")
+   return { ok = true, log = table.concat(log, "\n") }
+end
+
+-- Binary ELF check (reads 64-byte ELF header + readelf glibc symbols + optional ldd missing libs)
+function M.check_elf(path, opts)
+   opts = opts or {}
+   local base = path:match("([^/]+)$") or path
+   local host = M.host_glibc()
+   local log = {
+      "Binary: " .. base,
+      "Host: Linux x86_64 (glibc " .. host[3] .. ")",
+   }
+   local tip_linux = "\n\nWhat to download instead:\nLook for a Linux x86_64 (64-bit Intel/AMD) .AppImage or .tar.gz built for glibc " .. host[3] .. " or older."
+
+   local function bad(title, body, reason)
+      table.insert(log, "Result: INCOMPATIBLE — " .. reason)
+      return { ok = false, title = title, message = body, log = table.concat(log, "\n") }
+   end
+
+   local h = M.head(path, 64)
+   if not h or #h < 20 then
+      table.insert(log, "Header: unreadable or too short")
+      return { ok = true, log = table.concat(log, "\n") }
+   end
+   if h:sub(1, 2) == "#!" then
+      table.insert(log, "Format: shell/script (" .. (h:match("^#![^\r\n]+") or "#!") .. ")")
+      return { ok = true, log = table.concat(log, "\n") }
+   end
+   if h:sub(1, 2) == "MZ" then
+      return bad("This is a Windows executable (.exe).",
+         base .. " is a Microsoft Windows binary (PE/MZ) and cannot run natively on GoboRefined." .. tip_linux,
+         "Windows PE binary")
+   end
+   local m4 = h:sub(1, 4)
+   if m4 == "\207\250\237\254" or m4 == "\206\250\237\254" or m4 == "\202\254\186\190" then
+      return bad("This is a macOS executable.",
+         base .. " is an Apple macOS (Mach-O) binary and cannot run on GoboRefined." .. tip_linux,
+         "macOS Mach-O binary")
+   end
+   if not is_elf(h) then
+      table.insert(log, "Format: non-ELF (" .. M.describe(path) .. ")")
+      return { ok = true, log = table.concat(log, "\n") }
+   end
+
+   local ei_class = h:byte(5)    -- 1 = 32-bit, 2 = 64-bit
+   local ei_data  = h:byte(6)    -- 1 = little-endian, 2 = big-endian
+   local ei_osabi = h:byte(8)
+   local e_machine
+   if ei_data == 1 then
+      e_machine = h:byte(19) + h:byte(20) * 256
+   else
+      e_machine = h:byte(19) * 256 + h:byte(20)
+   end
+   local arch_name = ELF_MACHINES[e_machine] or ("unknown ELF machine " .. tostring(e_machine))
+   local osabi_name = ELF_OSABI[ei_osabi] or ("OSABI " .. tostring(ei_osabi))
+   table.insert(log, string.format("ELF header: %s-bit, %s, %s, %s",
+      ei_class == 2 and "64" or "32", ei_data == 1 and "little-endian" or "big-endian", osabi_name, arch_name))
+
+   if ei_osabi == 9 or ei_osabi == 12 or ei_osabi == 2 then
+      return bad("This program was built for " .. osabi_name .. ", not Linux.",
+         base .. " is a " .. osabi_name .. " binary and cannot run on GoboRefined." .. tip_linux,
+         "ELF OSABI is " .. osabi_name)
+   end
+   if ei_class ~= 2 or ei_data ~= 1 or e_machine ~= 62 then
+      return bad("Wrong processor type (" .. arch_name .. ").",
+         base .. " was built for " .. arch_name .. ", but this computer is 64-bit x86_64." .. tip_linux,
+         "ELF machine is " .. arch_name .. " (need x86_64)")
+   end
+
+   -- Check highest required GLIBC version via readelf -V
+   local vout = pread("readelf -V -- " .. q(path))
+   local max_maj, max_min = 0, 0
+   for maj, min in vout:gmatch("GLIBC_(%d+)%.(%d+)") do
+      maj, min = tonumber(maj), tonumber(min)
+      if ver_gt(maj, min, max_maj, max_min) then max_maj, max_min = maj, min end
+   end
+   if max_maj > 0 then
+      table.insert(log, string.format("Required glibc: %d.%d (host has %s)", max_maj, max_min, host[3]))
+      if ver_gt(max_maj, max_min, host[1], host[2]) then
+         return bad("This program requires a newer system library (glibc " .. max_maj .. "." .. max_min .. ").",
+            base .. " needs glibc " .. max_maj .. "." .. max_min .. ", while GoboRefined has glibc " .. host[3] .. ".\n\n"
+            .. "What to do instead:\n"
+            .. "• Try a slightly older release of the app (built for Ubuntu 22.04 / Debian 12).\n"
+            .. "• Check if an Android version is available in F-Droid, or ask a CLI agent to compile it.",
+            string.format("requires GLIBC_%d.%d > host %s", max_maj, max_min, host[3]))
+      end
+   end
+
+   -- For unpacked non-AppImage binaries, check ldd for missing shared libraries
+   if not opts.is_appimage then
+      local ldd_out = pread("ldd -- " .. q(path))
+      local missing = {}
+      for line in ldd_out:gmatch("[^\n]+") do
+         local lib = line:match("^%s*(%S+)%s*=>%s*not found")
+         if lib then table.insert(missing, lib) end
+      end
+      if #missing > 0 then
+         table.insert(log, "Missing shared libraries (ldd):\n  " .. table.concat(missing, "\n  "))
+         return bad("Missing system libraries (" .. #missing .. ").",
+            base .. " needs shared libraries that are not installed on GoboRefined:\n  "
+            .. table.concat(missing, ", ") .. "\n\n"
+            .. "Try an .AppImage build (which bundles its own libraries), or copy the log and ask a CLI agent / open a GitHub issue.",
+            "missing libs: " .. table.concat(missing, ", "))
+      elseif ldd_out ~= "" then
+         table.insert(log, "Shared libraries (ldd): all found")
+      end
+   end
+
+   table.insert(log, "Result: COMPATIBLE")
+   return { ok = true, log = table.concat(log, "\n") }
+end
+
 -- the file manager's menu: is "Install" offered for FILE?
 function M.offer(path)
    local home = os.getenv("HOME") or ""

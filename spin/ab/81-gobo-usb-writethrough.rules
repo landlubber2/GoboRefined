@@ -1,0 +1,4 @@
+# GoboRefined 0.13.11: set SCSI cache_type to "write through" (Windows-style Quick Removal)
+# on USB-attached disks so USB-to-SATA/NVMe bridges cannot drop Btrfs superblock flush barriers
+# on unexpected power loss or sudden unplug.
+ACTION=="add|change", SUBSYSTEM=="scsi_disk", SUBSYSTEMS=="usb", ATTR{cache_type}="write through"

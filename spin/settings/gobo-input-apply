@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# gobo-input-apply (GoboRefined 0.13.8 Synaptics): applies per-user mouse & touchpad settings from
+# ~/.config/goborefined/input.conf using xinput (evdev/mice) and synclient (xf86-input-synaptics).
+# Safe to run on login, on Settings changes, or on desktops without a touchpad.
+set -u
+
+CONF="${HOME:-/tmp}/.config/goborefined/input.conf"
+
+# Defaults
+mouse_natural_scroll=0
+mouse_speed=50
+mouse_accel=1
+touchpad_natural_scroll=0
+touchpad_scroll_speed=50
+touchpad_momentum=1
+touchpad_mass=50
+touchpad_tap_click=1
+touchpad_speed=50
+
+if [ -r "$CONF" ]; then
+   while IFS='=' read -r k v || [ -n "${k:-}" ]; do
+      case "$k" in
+         ''|\#*) continue ;;
+         mouse_natural_scroll|mouse_speed|mouse_accel|\
+         touchpad_natural_scroll|touchpad_scroll_speed|touchpad_momentum|\
+         touchpad_mass|touchpad_tap_click|touchpad_speed)
+            [[ "$v" =~ ^[0-9]+$ ]] && eval "$k=$v" ;;
+      esac
+   done < "$CONF"
+fi
+
+is_touchpad_id() {
+   local id="$1" name="$2" props
+   if echo "$name" | grep -qiE 'trackpoint|pointing stick'; then
+      return 1
+   fi
+   if echo "$name" | grep -qiE 'touchpad|trackpad|synaptics|alps|elan'; then
+      return 0
+   fi
+   props=$(xinput list-props "$id" 2>/dev/null || true)
+   echo "$props" | grep -q 'Synaptics ' && return 0
+   return 1
+}
+
+list_slave_pointers() {
+   xinput list --short 2>/dev/null | awk '
+      /slave[[:space:]]+pointer/ {
+         if ($0 ~ /XTEST/) next
+         name = $0
+         sub(/^[[:space:]⎜↳⎡⎣─]+/, "", name)
+         sub(/[[:space:]]+id=.*/, "", name)
+         if (match($0, /id=[0-9]+/)) {
+            id = substr($0, RSTART + 3, RLENGTH - 3)
+            print id "\t" name
+         }
+      }'
+}
+
+if [ "${1:-}" = "--detect" ]; then
+   if ! command -v xinput >/dev/null 2>&1 || [ -z "${DISPLAY:-}" ]; then
+      exit 0
+   fi
+   while IFS=$'\t' read -r id name; do
+      [ -n "$id" ] || continue
+      if is_touchpad_id "$id" "$name"; then
+         printf 'TOUCHPAD\t%s\t%s\n' "$id" "$name"
+      else
+         printf 'MOUSE\t%s\t%s\n' "$id" "$name"
+      fi
+   done < <(list_slave_pointers)
+   exit 0
+fi
+
+[ -n "${DISPLAY:-}" ] || exit 0
+command -v xinput >/dev/null 2>&1 || exit 0
+
+# Map 0..100 speed slider -> CTM scale (0.40 .. 1.00 .. 2.20)
+mouse_ctm=$(awk -v s="$mouse_speed" 'BEGIN {
+   if (s < 0) s = 0; if (s > 100) s = 100;
+   if (s <= 50) v = 0.40 + (s / 50.0) * 0.60;
+   else         v = 1.00 + ((s - 50.0) / 50.0) * 1.20;
+   printf "%.3f", v;
+}')
+
+apply_mouse() {
+   local id="$1" props
+   props=$(xinput list-props "$id" 2>/dev/null || true)
+
+   # 1. Natural / reverse scroll (independent of touchpad)
+   if echo "$props" | grep -q 'libinput Natural Scrolling Enabled ('; then
+      xinput set-prop "$id" "libinput Natural Scrolling Enabled" "$mouse_natural_scroll" 2>/dev/null || true
+   else
+      local bmap
+      bmap=$(xinput get-button-map "$id" 2>/dev/null || true)
+      if [ -n "$bmap" ]; then
+         read -r -a btns <<< "$bmap"
+         if [ "${#btns[@]}" -ge 5 ]; then
+            if [ "$mouse_natural_scroll" = "1" ]; then
+               btns[3]=5; btns[4]=4
+               [ "${#btns[@]}" -ge 7 ] && { btns[5]=7; btns[6]=6; }
+            else
+               btns[3]=4; btns[4]=5
+               [ "${#btns[@]}" -ge 7 ] && { btns[5]=6; btns[6]=7; }
+            fi
+            xinput set-button-map "$id" "${btns[@]}" 2>/dev/null || true
+         fi
+      fi
+   fi
+
+   # 2. Pointer acceleration (adaptive vs flat 1:1)
+   if echo "$props" | grep -q 'Device Accel Profile ('; then
+      if [ "$mouse_accel" = "1" ]; then
+         xinput set-prop "$id" "Device Accel Profile" 0 2>/dev/null || true
+      else
+         xinput set-prop "$id" "Device Accel Profile" -1 2>/dev/null || true
+      fi
+   fi
+
+   # 3. Pointer speed via Coordinate Transformation Matrix
+   if echo "$props" | grep -q 'Coordinate Transformation Matrix ('; then
+      xinput set-prop "$id" "Coordinate Transformation Matrix" \
+         "$mouse_ctm" 0 0 0 "$mouse_ctm" 0 0 0 1 2>/dev/null || true
+   fi
+}
+
+has_synaptics=0
+while IFS=$'\t' read -r id name; do
+   [ -n "$id" ] || continue
+   if is_touchpad_id "$id" "$name"; then
+      has_synaptics=1
+   else
+      apply_mouse "$id"
+   fi
+done < <(list_slave_pointers)
+
+# Apply xf86-input-synaptics settings via synclient when a synaptics touchpad is present
+if [ "$has_synaptics" = "1" ] && command -v synclient >/dev/null 2>&1; then
+   pad_height=$(synclient -l 2>/dev/null | awk '
+      /TopEdge/    { t = $3 + 0 }
+      /BottomEdge/ { b = $3 + 0 }
+      END {
+         h = b - t;
+         if (h < 600 || h > 20000) h = 2500;
+         print int(h);
+      }')
+   [ -n "${pad_height:-}" ] || pad_height=2500
+
+   # Scroll delta scaled to pad height: 0% -> height/5, 50% -> height/9 (~337 on 3038-unit pad), 100% -> height/18
+   delta=$(awk -v s="$touchpad_scroll_speed" -v h="$pad_height" 'BEGIN {
+      if (s < 0) s = 0; if (s > 100) s = 100;
+      if (s <= 50) div = 5.0 + (s / 50.0) * 4.0;
+      else         div = 9.0 + ((s - 50.0) / 50.0) * 9.0;
+      d = int((h / div) + 0.5);
+      if (d < 40) d = 40;
+      print d;
+   }')
+   if [ "$touchpad_natural_scroll" = "1" ]; then
+      vdelta="-$delta"
+      hdelta="-$delta"
+   else
+      vdelta="$delta"
+      hdelta="$delta"
+   fi
+
+   # Momentum ("mass" / coasting): CoastingSpeed=3, CoastingFriction: 0% (Light)->24, 50% (Default)->8, 100% (Heavy)->3
+   if [ "$touchpad_momentum" = "1" ]; then
+      coast_speed=3
+      coast_friction=$(awk -v m="$touchpad_mass" 'BEGIN {
+         if (m < 0) m = 0; if (m > 100) m = 100;
+         if (m <= 50) f = 24.0 - (m / 50.0) * 16.0;
+         else         f = 8.0  - ((m - 50.0) / 50.0) * 5.0;
+         if (f < 3) f = 3;
+         printf "%d", int(f + 0.5);
+      }')
+   else
+      coast_speed=0
+      coast_friction=50
+   fi
+
+   if [ "$touchpad_tap_click" = "1" ]; then
+      t1=1; t2=3; t3=2
+   else
+      t1=0; t2=0; t3=0
+   fi
+
+   read -r min_s max_s acc_f < <(awk -v s="$touchpad_speed" 'BEGIN {
+      if (s < 0) s = 0; if (s > 100) s = 100;
+      k = 0.55 + (s / 100.0) * 1.15;
+      printf "%.2f %.2f %.4f\n", 0.7 * k, 1.75 * k, 0.04 * k;
+   }')
+
+   synclient \
+      "VertScrollDelta=$vdelta" \
+      "HorizScrollDelta=$hdelta" \
+      "CoastingSpeed=$coast_speed" \
+      "CoastingFriction=$coast_friction" \
+      "TapButton1=$t1" "TapButton2=$t2" "TapButton3=$t3" \
+      "MinSpeed=$min_s" "MaxSpeed=$max_s" "AccelFactor=$acc_f" \
+      2>/dev/null || true
+fi

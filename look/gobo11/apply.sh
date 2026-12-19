@@ -91,6 +91,31 @@ then
    grep -vx 'file:///Mount/Media USB drives' "$bm" > "$bm.tmp" || true
    if [ -s "$bm.tmp" ]; then mv -f "$bm.tmp" "$bm"; else rm -f "$bm.tmp" "$bm"; fi
 fi
+# 0.13.11: hide cluttered default menu entries once per user (the two Avahi server browsers in
+# Network and Accessories other than L3afpad: CopyQ, compton, picom, GVim, Vim). Written as
+# standard Menu Editor copies in ~/.local/share/applications/ so Settings > Start menu > Hidden apps
+# can unhide any of them anytime.
+if [ ! -e "$home/.config/gobo11-default-hidden-01311" ]
+then
+   appdir="${GOBO_APPDIR:-/System/Index/share/applications}"
+   mkdir -p "$home/.local/share/applications"
+   for id in bssh.desktop bvnc.desktop com.github.hluk.copyq.desktop compton.desktop picom.desktop gvim.desktop vim.desktop
+   do
+      dst="$home/.local/share/applications/$id"
+      [ -e "$dst" ] && continue
+      src="$appdir/$id"
+      if [ -f "$src" ]
+      then
+         awk '
+            /^\[Desktop Entry\]/ { print; print "NoDisplay=true"; print "X-GoboRefined-MenuEditor=1"; next }
+            /^(NoDisplay|Hidden|X-GoboRefined-MenuEditor)[[:space:]]*=/ { next }
+            { print }
+         ' "$src" > "$dst"
+      fi
+   done
+   : > "$home/.config/gobo11-default-hidden-01311"
+fi
+
 # Standard folders (0.6) and their XDG names, used by the GTK file chooser, PCManFM and
 # the screenshot tool. Run on the skeleton by the ISO build, so the live user and every
 # new user get them; an existing user-dirs.dirs is kept.

@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "generated": "2026-12-10T13:02:30Z",
+  "generated": "2026-12-17T23:21:09Z",
   "system": {
-    "version": "0.13.6",
-    "released": "2026-12-10",
-    "update_url": "https://files.goborefined.org/0.13.6/GoboRefined-0.13.6.update",
-    "update_sha256": "b27b72473e27723dc896cfc9121bc8f8d3569b274cbdbd697367c052844ba8ce",
-    "update_bytes": 2738036736,
-    "iso_url": "https://files.goborefined.org/0.13.6/GoboRefined-0.13.6.iso",
-    "iso_sha256": "7520e60615fbb1d70cc1e1583b86dc6c99d45754bf3dd535f2621db50e1f514e",
-    "iso_bytes": 2830827520,
-    "notes": "Menu-open screenshot fix (Print and Win+Shift+S), built-in screen recording in the Win+Shift+S card, and disk sync after app installs."
+    "version": "0.13.11",
+    "released": "2026-12-17",
+    "update_url": "https://files.goborefined.org/0.13.11/GoboRefined-0.13.11.update",
+    "update_sha256": "fd48b654acf1f63c4f25aeaa7dcacfb55b97ee78ee21a3697a59b6a460f730a0",
+    "update_bytes": 2738089984,
+    "iso_url": "https://files.goborefined.org/0.13.11/GoboRefined-0.13.11.iso",
+    "iso_sha256": "a8bd24f6416c28da53c8009a9f660c09cf2019afb6458411edee224b33614e3e",
+    "iso_bytes": 2830893056,
+    "notes": "Trusted-network WebRTC & LAN P2P firewall support (mDNS UDP 5353 + LAN UDP 32768:65535 for ToffeeShare/PairDrop), START:END port ranges in Settings & CLI, USB Quick Removal write-through udev rule, working Live CD Install GoboRefined launcher, and cleaner default Start menu."
   },
   "kernel": {
     "series": "6.12",
