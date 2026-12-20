@@ -451,6 +451,7 @@ step_inputs() {
                   cat "$REPO/spin/patches/pcmanfm-1.2.5-gobo.patch"
                   cat "$REPO/spin/patches/pcmanfm-1.2.5-gobo-headerbar.patch"
                   cat "$REPO/spin/patches/pcmanfm-1.2.5-gobo-desktop-drag.patch" ;;
+      xf86-input-synaptics) cat "$REPO/spin/patches/xf86-input-synaptics-1.10.0-additive-coasting.patch" ;;
    esac
    case " $STEPS2 " in *" $s "*) cat "$REPO/spin/stage2-lib.sh" ;; esac   # stage-2 helpers
 }

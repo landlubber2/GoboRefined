@@ -34,7 +34,7 @@ PROGRAMS_FROM=${PROGRAMS_FROM:-}
 PROGRAMS2_FROM=${PROGRAMS2_FROM:-$PROGRAMS_FROM}
 ISO=${ISO:-/dev/sr0}
 XORRISO=${XORRISO:-$B/xorriso-inst/bin/xorriso}
-VERSION=${VERSION:-0.13.11}
+VERSION=${VERSION:-0.13.12}
 SIGNING_KEY=${SIGNING_KEY:-/dev/shm/gobo-update-signing.pem}
 PUBKEY=${PUBKEY:-$REPO/spin/ab/update-signing.pub.pem}
 # GoboRefined = the spin's name (unofficial, based on GoboLinux 017.01). The volume label below must
@@ -248,7 +248,8 @@ install -m 644 "$PUBKEY" $P/1.0/share/gobo-update/update-signing.pub.pem
 install -m 644 ab/80-gobo-internal.rules ab/81-gobo-usb-writethrough.rules $P/1.0/lib/udev/rules.d/
 # 0.8.3: Intel graphics on the modesetting driver, 0.8.4: also xe, amdgpu, radeon (gobo-make-system copies it into
 # /System/Settings/X11/xorg.conf.d of every system tree; the live image gets it below)
-mkdir -p $P/1.0/share/gobo-xorg $P/1.0/lib/modprobe.d
+mkdir -p $P/1.0/share/gobo-xorg $P/1.0/lib/modprobe.d $P/1.0/share/icons/hicolor/128x128/apps
+install -m 644 ab/gobo-install.png $P/1.0/share/icons/hicolor/128x128/apps/gobo-install.png
 install -m 644 ab/20-gobo-modesetting.conf ab/30-gobo-touchpad.conf $P/1.0/share/gobo-xorg/
 install -m 644 ab/gobo-touchpad-smbus.conf $P/1.0/lib/modprobe.d/gobo-touchpad-smbus.conf
 mkdir -p $R/System/Settings/X11/xorg.conf.d $R/System/Settings/modprobe.d
@@ -1010,7 +1011,7 @@ Type=Application
 Name=Install GoboRefined
 Comment=Install GoboRefined to this computer (runs gobo-install)
 Exec=urxvt -title "Install GoboRefined" -e sh -c 'gobo-install; echo ""; echo "Press Enter to close..."; read _'
-Icon=system-software-install
+Icon=/System/Index/share/icons/hicolor/128x128/apps/gobo-install.png
 Categories=System;
 Terminal=false
 EOF

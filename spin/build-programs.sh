@@ -2581,6 +2581,7 @@ xf86-input-synaptics)
    V=1.10.0 P=/Programs/XF86-Input-Synaptics/1.10.0
    old=$(ls -d /Programs/XF86-Input-Synaptics/[0-9]*/ 2> /dev/null | grep -v "/$V/" || true)
    unpack xf86-input-synaptics-$V.tar.xz xf86-input-synaptics-$V
+   patch -p1 < "$SPIN/patches/xf86-input-synaptics-1.10.0-additive-coasting.patch"
    rm -rf $P $WORK/dest
    s2run /Data/Build/synaptics-configure.log ./configure --prefix=/usr --libdir=/usr/lib \
       --with-sdkdir=/usr/include/xorg --with-xorg-module-dir=/usr/lib/xorg/modules \
@@ -3494,7 +3495,8 @@ intel-media-driver)
    s2run /Data/Build/intel-media-driver-install.log cmake --install $WORK/imd-build
    rm -rf $WORK/imd-build
    # (without LIBVA_DRIVERS_PATH it installs straight into libva's folder /usr/lib/dri; and it keeps its symbols: 594 MB)
-   [ -f $P/lib/dri/iHD_drv_video.so ] && [ ! -e /System/Index/lib/dri/iHD_drv_video.so ] || { ls -l $P/lib/dri /System/Index/lib/dri/iHD*; exit 1; }
+   # On a rebuild, /System/Index/lib/dri/iHD_drv_video.so may already be a symlink to $P from the previous run.
+   [ -f $P/lib/dri/iHD_drv_video.so ] && { [ ! -e /System/Index/lib/dri/iHD_drv_video.so ] || [ -L /System/Index/lib/dri/iHD_drv_video.so ]; } || { ls -l $P/lib/dri /System/Index/lib/dri/iHD*; exit 1; }
    strip --strip-unneeded $P/lib/dri/iHD_drv_video.so $P/lib/libigfxcmrt.so.*.*.*
    mkdir -p $P/doc && install -m 644 LICENSE.md $P/doc/
    stage2_resources Intel-Media-Driver $V "Intel VA-API driver iHD (video decoding/encoding on Intel graphics, Broadwell and newer)" \

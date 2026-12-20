@@ -1,20 +1,20 @@
 {
   "schema": 1,
-  "generated": "2026-12-17T23:21:09Z",
+  "generated": "2026-12-20T11:54:23Z",
   "system": {
-    "version": "0.13.11",
-    "released": "2026-12-17",
-    "update_url": "https://files.goborefined.org/0.13.11/GoboRefined-0.13.11.update",
-    "update_sha256": "fd48b654acf1f63c4f25aeaa7dcacfb55b97ee78ee21a3697a59b6a460f730a0",
-    "update_bytes": 2738089984,
-    "iso_url": "https://files.goborefined.org/0.13.11/GoboRefined-0.13.11.iso",
-    "iso_sha256": "a8bd24f6416c28da53c8009a9f660c09cf2019afb6458411edee224b33614e3e",
-    "iso_bytes": 2830893056,
-    "notes": "Trusted-network WebRTC & LAN P2P firewall support (mDNS UDP 5353 + LAN UDP 32768:65535 for ToffeeShare/PairDrop), START:END port ranges in Settings & CLI, USB Quick Removal write-through udev rule, working Live CD Install GoboRefined launcher, and cleaner default Start menu."
+    "version": "0.13.12",
+    "released": "2026-12-20",
+    "update_url": "https://files.goborefined.org/0.13.12/GoboRefined-0.13.12.update",
+    "update_sha256": "6c8d7c427df4a820721c55ed37041706c1a56fa5d7afa33d3df8dac6785562f1",
+    "update_bytes": 2738282496,
+    "iso_url": "https://files.goborefined.org/0.13.12/GoboRefined-0.13.12.iso",
+    "iso_sha256": "e37faecde48aaf0ce94b252ce8ba07b3ebf14b7b26375e6e6558ac46ac4ec96f",
+    "iso_bytes": 2831089664,
+    "notes": "Linux 6.12.123 LTS kernel (GoboHide verified), additive touchpad scroll momentum in xf86-input-synaptics (consecutive same-direction flicks accumulate inertia), and new Gobo penguin cutout icon for Install GoboRefined."
   },
   "kernel": {
     "series": "6.12",
-    "version": "6.12.117",
+    "version": "6.12.123",
     "eol": "2028-12-31"
   }
 }

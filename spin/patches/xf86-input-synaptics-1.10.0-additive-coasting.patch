@@ -1,0 +1,101 @@
+diff --git a/src/synapticsstr.h b/src/synapticsstr.h
+index 992d60f..7bd97dd 100644
+--- a/src/synapticsstr.h
++++ b/src/synapticsstr.h
+@@ -253,6 +253,9 @@ struct _SynapticsPrivateRec {
+         double coast_delta_x;   /* Accumulated horizontal coast delta */
+         double coast_delta_y;   /* Accumulated vertical coast delta */
+         int packets_this_scroll;        /* Events received for this scroll */
++        double prev_coast_speed_x;      /* Saved horizontal coast speed when interrupted */
++        double prev_coast_speed_y;      /* Saved vertical coast speed when interrupted */
++        CARD32 prev_coast_millis;       /* Timestamp when coasting was interrupted */
+     } scroll;
+     int count_packet_finger;    /* packet counter with finger on the touchpad */
+     int button_delay_millis;    /* button delay for 3rd button emulation */
+diff --git a/src/synaptics.c b/src/synaptics.c
+index 97150af..c888603 100644
+--- a/src/synaptics.c
++++ b/src/synaptics.c
+@@ -2286,6 +2286,30 @@ estimate_delta_circ(SynapticsPrivate * priv)
+ /* vert and horiz are to know which direction to start coasting
+  * circ is true if the user had been circular scrolling.
+  */
++static double
++accumulate_coast_speed(double new_speed, double prev_speed,
++                       CARD32 now_millis, CARD32 prev_millis,
++                       double min_speed)
++{
++    const CARD32 window_ms = 600;
++    const double max_speed = 120.0;
++
++    if (prev_speed != 0.0 && (CARD32)(now_millis - prev_millis) < window_ms &&
++        new_speed * prev_speed > 0.0 && fabs(new_speed) >= min_speed * 0.5) {
++        double dt = (CARD32)(now_millis - prev_millis) / 1000.0;
++        double carry = prev_speed * (1.0 - 0.5 * dt);
++        if (carry * prev_speed > 0.0)
++            new_speed += carry;
++    }
++
++    if (new_speed > max_speed)
++        new_speed = max_speed;
++    else if (new_speed < -max_speed)
++        new_speed = -max_speed;
++
++    return new_speed;
++}
++
+ static void
+ start_coasting(SynapticsPrivate * priv, struct SynapticsHwState *hw,
+                Bool vert, Bool horiz, Bool circ)
+@@ -2303,6 +2327,11 @@ start_coasting(SynapticsPrivate * priv, struct SynapticsHwState *hw,
+                 estimate_delta(HIST(0).y, HIST(1).y, HIST(2).y, HIST(3).y);
+             if (pkt_time > 0) {
+                 double scrolls_per_sec = (dy / abs(para->scroll_dist_vert)) / pkt_time;
++                scrolls_per_sec = accumulate_coast_speed(scrolls_per_sec,
++                                                         priv->scroll.prev_coast_speed_y,
++                                                         hw->millis,
++                                                         priv->scroll.prev_coast_millis,
++                                                         para->coasting_speed);
+ 
+                 if (fabs(scrolls_per_sec) >= para->coasting_speed) {
+                     priv->scroll.coast_speed_y = scrolls_per_sec;
+@@ -2315,6 +2344,11 @@ start_coasting(SynapticsPrivate * priv, struct SynapticsHwState *hw,
+                 estimate_delta(HIST(0).x, HIST(1).x, HIST(2).x, HIST(3).x);
+             if (pkt_time > 0) {
+                 double scrolls_per_sec = (dx / abs(para->scroll_dist_vert)) / pkt_time;
++                scrolls_per_sec = accumulate_coast_speed(scrolls_per_sec,
++                                                         priv->scroll.prev_coast_speed_x,
++                                                         hw->millis,
++                                                         priv->scroll.prev_coast_millis,
++                                                         para->coasting_speed);
+ 
+                 if (fabs(scrolls_per_sec) >= para->coasting_speed) {
+                     priv->scroll.coast_speed_x = scrolls_per_sec;
+@@ -2346,11 +2380,18 @@ start_coasting(SynapticsPrivate * priv, struct SynapticsHwState *hw,
+         }
+     }
+     priv->scroll.packets_this_scroll = 0;
++    priv->scroll.prev_coast_speed_x = 0.0;
++    priv->scroll.prev_coast_speed_y = 0.0;
+ }
+ 
+ static void
+ stop_coasting(SynapticsPrivate * priv)
+ {
++    if (priv->scroll.coast_speed_x != 0.0 || priv->scroll.coast_speed_y != 0.0) {
++        priv->scroll.prev_coast_speed_x = priv->scroll.coast_speed_x;
++        priv->scroll.prev_coast_speed_y = priv->scroll.coast_speed_y;
++        priv->scroll.prev_coast_millis = priv->scroll.last_millis;
++    }
+     priv->scroll.coast_speed_x = 0;
+     priv->scroll.coast_speed_y = 0;
+     priv->scroll.packets_this_scroll = 0;
+@@ -2367,6 +2408,8 @@ HandleScrolling(SynapticsPrivate * priv, struct SynapticsHwState *hw,
+         priv->synpara.touchpad_off == TOUCHPAD_OFF ||
+         priv->finger_state == FS_BLOCKED) {
+         stop_coasting(priv);
++        priv->scroll.prev_coast_speed_x = 0.0;
++        priv->scroll.prev_coast_speed_y = 0.0;
+         priv->circ_scroll_on = FALSE;
+         priv->vert_scroll_edge_on = FALSE;
+         priv->horiz_scroll_edge_on = FALSE;
